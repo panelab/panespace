@@ -261,6 +261,52 @@ final class WindowManager {
         }
     }
 
+    // MARK: Stall watchdog
+
+    /// What the main thread last started (a command, a layout, an Accessibility notification), for the watchdog.
+    private let doingLock = NSLock()
+    private var _doing = "idle"
+    private func doing(_ s: @autoclosure () -> String) { let v = s(); doingLock.withLock { _doing = v } }
+    private var watchdog: DispatchSourceTimer?
+
+    /// Keys, focus and layout all wait on the main thread: when it doesn't answer for 250 ms, record how long and
+    /// what it was doing (`panespace stats`, and the log past a second), so a freeze is found rather than guessed at.
+    private func startWatchdog() {
+        let q = DispatchQueue(label: "panespace.watchdog", qos: .utility)
+        let lock = NSLock()
+        var sent: Double?
+        var doingThen: String?
+        let t = DispatchSource.makeTimerSource(queue: q)
+        t.schedule(deadline: .now() + 1, repeating: .milliseconds(250), leeway: .milliseconds(50))
+        t.setEventHandler { [weak self] in
+            guard let self else { return }
+            let now = CACurrentMediaTime()
+            let pending: Double? = lock.withLock { sent }
+            if let since = pending {
+                if now - since > 0.25, lock.withLock({ doingThen == nil }) {
+                    let d = self.doingLock.withLock { self._doing }
+                    lock.withLock { doingThen = d }
+                }
+                return
+            }
+            lock.withLock { sent = now }
+            DispatchQueue.main.async {
+                let (since, d) = lock.withLock { () -> (Double?, String?) in
+                    defer { sent = nil; doingThen = nil }
+                    return (sent, doingThen)
+                }
+                guard let since else { return }
+                let ms = (CACurrentMediaTime() - since) * 1000
+                guard ms > 250 else { return }
+                let what = d ?? "?"
+                self.stats.stall(ms, doing: what)
+                if ms > 1000 { log(String(format: "main thread stalled %.0f ms during %@", ms, what)) }
+            }
+        }
+        t.resume()
+        watchdog = t
+    }
+
     private func timed<T>(_ label: @autoclosure () -> String, _ body: () -> T) -> T {
         guard debug else { return body() }
         let t = DispatchTime.now().uptimeNanoseconds
@@ -287,6 +333,7 @@ final class WindowManager {
             }
         }
         if !tap.start() { log("could not create the event tap; hotkeys are disabled") }
+        startWatchdog()
         applyBindings()
         if !IPC.serve({ [unowned self] in handleIPC($0, $1) }, offMain: { type, _ in type == "get_windows" ? allWindowsJSON() : nil }) {
             log("could not open \(IPC.socketPath)")
@@ -482,12 +529,20 @@ final class WindowManager {
     ]
 
     private var promptRaises: [CGWindowID: Int] = [:]
+    private static let promptQueue = DispatchQueue(label: "panespace.prompts", qos: .userInitiated)
 
     private func bringPromptForward(_ pid: pid_t) {
         if debug { log("prompt: \(pid) is under other windows; bringing it forward") }
         NSRunningApplication(processIdentifier: pid)?.activate(options: [])
-        axQueue.async {
-            for w in AXUIElement.app(pid).windows { w.perform(kAXRaiseAction) }
+        // Not on axQueue: these processes often don't answer Accessibility at all, and every layout write would
+        // wait behind them.
+        Self.promptQueue.async {
+            let app = AXUIElement.app(pid)
+            AXUIElementSetMessagingTimeout(app, 0.2)
+            for w in app.windows {
+                AXUIElementSetMessagingTimeout(w, 0.2)
+                w.perform(kAXRaiseAction)
+            }
         }
     }
 
@@ -615,6 +670,7 @@ final class WindowManager {
     /// Never touches another app synchronously: model update, then the AX work is queued.
     @discardableResult
     func runCommand(_ text: String, keyAt: Double? = nil) -> CommandResult {
+        doing("command '\(text)'")
         stats.command()
         if startup { commandedDuringStartup = true }
         commandAt = keyAt ?? CACurrentMediaTime()
@@ -803,6 +859,7 @@ final class WindowManager {
     // MARK: Events
 
     func handleAX(_ el: AXUIElement, _ n: String) {
+        doing("Accessibility notification \(n)")
         var pid: pid_t = 0
         AXUIElementGetPid(el, &pid)  // local, no round trip to the app
         switch n {
@@ -1754,6 +1811,7 @@ final class WindowManager {
     /// focus change are queued in order on `axQueue`, so the main thread never waits for an app.
     /// Animated layouts glide (`Animator`); `animate: false` (live drags) and display changes jump.
     private func apply(warp: Bool = true, leave: WindowID? = nil, animate: Bool = true) {
+        doing("layout")
         let placements = model.placements()
         let fallback = model.focusedMonitor.visibleFrame
         let animated = animate && leave == nil && model.config.animations && model.config.animationDuration > 0

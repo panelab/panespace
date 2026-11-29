@@ -19,6 +19,19 @@ final class Stats {
     /// (time, CPU seconds) every 30 s, for the recent CPU use.
     private var cpuSamples: [(Double, Double)] = []
 
+    /// Times the main thread didn't answer for a while (keys and layout wait on it), and what it was doing.
+    private var stalls = 0
+    private var worstStall = 0.0
+    private var lastStall: (ms: Double, doing: String, at: Date)?
+
+    func stall(_ ms: Double, doing: String) {
+        lock.withLock {
+            stalls += 1
+            worstStall = max(worstStall, ms)
+            lastStall = (ms, doing, Date())
+        }
+    }
+
     func command() { lock.withLock { commands += 1 } }
 
     func latency(_ ms: Double) {
@@ -77,7 +90,13 @@ final class Stats {
                 "slowest_frame_ms": (slowestFrame * 10000).rounded() / 10,
                 "syncs": syncCount,
                 "sync_ms": summary(syncs),
+                "stalls": stalls,
+                "worst_stall_ms": worstStall.rounded(),
             ]
+            if let l = lastStall {
+                out["last_stall"] = ["ms": l.ms.rounded(), "doing": l.doing,
+                                     "ago_s": Int(Date().timeIntervalSince(l.at))]
+            }
             if let first = cpuSamples.first, now - first.0 > 1 {
                 out["cpu_recent_percent"] = ((cpu - first.1) / (now - first.0) * 1000).rounded() / 10
             }

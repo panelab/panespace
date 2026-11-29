@@ -138,6 +138,11 @@ func listWindows() -> Never {
     exit(0)
 }
 
+private func lastStall(_ s: [String: Any]) -> String {
+    guard let l = s["last_stall"] as? [String: Any] else { return "" }
+    return " · last \(l["ms"] ?? "–") ms, \(l["ago_s"] ?? "–") s ago, during \(l["doing"] ?? "?")"
+}
+
 /// `panespace stats`: the daemon's numbers, readable.
 func printStats() -> Never {
     guard let resp = IPC.send(type: "get_stats", payload: ""), let data = resp.data(using: .utf8),
@@ -156,6 +161,7 @@ func printStats() -> Never {
       key → first frame  \(dist("key_to_frame_ms"))
       animations         \(n("animations")) · \(n("fps_avg")) fps average · slowest frame \(n("slowest_frame_ms")) ms
       window scans       \(n("syncs")) · \(dist("sync_ms"))
+      main-thread stalls \(n("stalls")) over 250 ms · worst \(n("worst_stall_ms")) ms\(lastStall(s))
       CPU                \(n("cpu_avg_percent"))% average · \(n("cpu_recent_percent"))% last few minutes
       memory             \(n("memory_mb")) MB · \(n("threads")) threads
       managing           \(n("windows")) windows · \(n("workspaces")) workspaces · \(n("displays")) displays · \(n("commands")) commands run
