@@ -310,6 +310,11 @@ final class WindowManager {
         }
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [unowned self] n in
             refreshOSFocus()
+            // A prompt that just came up: look right away rather than at the next 2-second tick.
+            if let name = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.localizedName,
+               Self.systemPrompts.contains(name) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.watchWindowServer() }
+            }
             if let p = pid(n) { requestSync(.apps([p])) }  // also catches windows that never announced themselves
         }
         for name in [NSWorkspace.didHideApplicationNotification, NSWorkspace.didUnhideApplicationNotification] {
@@ -442,17 +447,48 @@ final class WindowManager {
         let me = getpid()
         var now: [CGWindowID: pid_t] = [:]
         now.reserveCapacity(serverWindows.count)
+        var above: [CGRect] = []  // normal windows in front of the one being looked at
+        var buried = Set<pid_t>()
+        promptRaises = promptRaises.filter { now0 in list.contains { ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) == now0.key } }
         for d in list where d[kCGWindowLayer as String] as? Int == 0 {
             guard let n = d[kCGWindowNumber as String] as? Int, let p = d[kCGWindowOwnerPID as String] as? Int,
                   pid_t(p) != me else { continue }
             now[CGWindowID(n)] = pid_t(p)
+            let r = (d[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .null
+            if let owner = d[kCGWindowOwnerName as String] as? String, Self.systemPrompts.contains(owner),
+               above.contains(where: { $0.intersects(r) }), promptRaises[CGWindowID(n), default: 0] < 3 {
+                // A few times at most: if the user keeps working over it, stop pulling focus away from them.
+                promptRaises[CGWindowID(n), default: 0] += 1
+                buried.insert(pid_t(p))
+            }
+            above.append(r)
         }
+        // A macOS prompt (Accessibility, keychain, password, "downloaded from the internet") comes from a
+        // background process Panespace doesn't tile, on the same layer as apps: a tile raised after it covers it,
+        // and the user can't answer it. Bring it back in front.
+        for p in buried { bringPromptForward(p) }
         guard now != serverWindows else { return }
         var changed = Set<pid_t>()
         for (id, p) in now where serverWindows[id] == nil { changed.insert(p) }
         for (id, p) in serverWindows where now[id] == nil { changed.insert(p) }
         serverWindows = now
         if !changed.isEmpty { requestSync(.apps(changed)) }
+    }
+
+    /// Background processes whose windows are system prompts the user must answer.
+    static let systemPrompts: Set<String> = [
+        "universalAccessAuthWarn", "UserNotificationCenter", "SecurityAgent", "CoreServicesUIAgent", "coreautha",
+        "CoreLocationAgent", "AuthenticationServicesAgent", "tccd",
+    ]
+
+    private var promptRaises: [CGWindowID: Int] = [:]
+
+    private func bringPromptForward(_ pid: pid_t) {
+        if debug { log("prompt: \(pid) is under other windows; bringing it forward") }
+        NSRunningApplication(processIdentifier: pid)?.activate(options: [])
+        axQueue.async {
+            for w in AXUIElement.app(pid).windows { w.perform(kAXRaiseAction) }
+        }
     }
 
     private func saveSession() {
