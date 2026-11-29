@@ -144,6 +144,7 @@ final class WindowManager {
     /// When a window last left the screen (closed, minimized, app hidden or quit). macOS then hands focus to
     /// some other window, often one on another workspace: that is not the user asking to go there.
     private var windowLostAt = Date.distantPast
+    private var workspaceSwitchedAt = Date.distantPast
     /// Consecutive syncs a still-existing window was missing from its app's list.
     private var missing: [WindowID: Int] = [:]
     private var dragged: [WindowID: Bool] = [:]  // true = was resized
@@ -615,6 +616,7 @@ final class WindowManager {
                 userAsked = false
             }
         }
+        if model.focusedWorkspace.name != targetBefore.1 { workspaceSwitchedAt = Date() }
         perform(r.effects)
         if model.mode != modeBefore { applyBindings() }
         if !r.ok { log("command '\(text)': \(r.errors.joined(separator: "; "))") }
@@ -810,7 +812,16 @@ final class WindowManager {
             }
             requestSync(.apps([pid]))
         default:  // window created/minimized, app hidden/shown
-            if n == kAXWindowCreatedNotification, tap.isMouseDown, tap.click.dragged { tearOff = pid }
+            if n == kAXWindowCreatedNotification, tap.isMouseDown, tap.click.dragged, dragStartedInTabStrip(of: pid) {
+                // A tab torn off is a standard window; a drag image (text, links, files) is not.
+                eventQueue.async { [weak self] in
+                    guard el.subrole == (kAXStandardWindowSubrole as String) else { return }
+                    DispatchQueue.main.async {
+                        guard let self, self.tap.isMouseDown else { return }
+                        self.tearOff = pid
+                    }
+                }
+            }
             if n == kAXWindowMiniaturizedNotification || n == kAXApplicationHiddenNotification { windowLostAt = Date() }
             requestSync(.apps([pid]))
             // The notification can come before the window reports itself minimized (or shown again): look once
@@ -990,6 +1001,15 @@ final class WindowManager {
         guard let w = model.windows[id] else { focusOutside = true; return }
         if debug { log("focus: os reports \(id) \(w.info.app) '\(w.info.title)' on \(w.workspace?.name ?? "-") (model has \(model.focusedWindow?.id ?? 0), last \(lastFocused ?? 0))") }
         focusOutside = false
+        // Right after a workspace switch, the windows we hide make macOS hand focus to a stand-in, often a window
+        // on the other display. It is shown, so the check below wouldn't catch it: keep focus on this display
+        // unless the user clicked or Cmd-Tabbed there since the switch.
+        if id != model.focusedWindow?.id, let m = w.workspace?.monitorID, m != model.focusedMonitor.id,
+           Date().timeIntervalSince(workspaceSwitchedAt) < 1,
+           tap.lastAppSwitch < workspaceSwitchedAt, tap.click.upAt < workspaceSwitchedAt {
+            if debug { log("focus: \(w.info.app) on another display right after a workspace switch; staying") }
+            return keepFocus()
+        }
         // Focus jumped to a window on a workspace that isn't shown. Right after a window closed, minimized or
         // its app hid, that's macOS picking a stand-in (often the same app's window elsewhere): stay put.
         // (Scratchpad windows count as not shown: macOS picking one after a close must not pop it out.)
@@ -1029,6 +1049,18 @@ final class WindowManager {
         } else {
             lastFocused = nil  // apply() focuses the model's window again
             scheduleApply()
+        }
+    }
+
+    /// The drag began in the top strip (title bar / tab bar) of one of this app's tiled windows: a tab tear-off,
+    /// not a text, link or file drag from the window's content.
+    private func dragStartedInTabStrip(of pid: pid_t) -> Bool {
+        let down = tap.click.down
+        return lastApplied.contains { id, r in
+            guard r.contains(down), down.y - r.minY < 52, let el = elements[id] else { return false }
+            var p: pid_t = 0
+            AXUIElementGetPid(el, &p)
+            return p == pid
         }
     }
 
@@ -1091,11 +1123,32 @@ final class WindowManager {
         // Over a full-screen video the tiles underneath aren't there to hover.
         if spaces.activeIsFullscreen || Date() < fullscreenGuardUntil { return }
         guard let w = model.window(at: p), w.id != model.focusedWindow?.id else { return }
+        // Something not tiled may be on top of that tile (a webcam overlay, a recorder's HUD, a picture-in-
+        // picture, a floating panel): the pointer is on that, not on the tile, so leave focus where it is.
+        guard topWindow(at: p) == w.id else { return }
         // Only between tiles: focusing raises the window, so hovering in and out of a floating window would
         // flip it above and below the tile under it. Floating windows take focus on click.
         if w.isFloating || model.focusedWindow?.isFloating == true { return }
         model.osFocused(w.id)
         apply(warp: false)
+    }
+
+    /// The front-most window under `p` that the user can see, other than Panespace's own (borders, previews).
+    private func topWindow(at p: CGPoint) -> WindowID? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return nil }
+        let me = getpid()
+        for info in list {  // front to back
+            guard (info[kCGWindowOwnerPID as String] as? pid_t) != me,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+                  let b = info[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: b), r.width > 2, r.height > 2, r.contains(p) else { continue }
+            // A click-through layer over a whole display (a recorder's annotation layer, a screen dimmer) isn't
+            // something the pointer is on.
+            if (info[kCGWindowLayer as String] as? Int ?? 0) != 0, coversDisplay(r) { continue }
+            return (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value
+        }
+        return nil
     }
 
     private var screensWork: DispatchWorkItem?
