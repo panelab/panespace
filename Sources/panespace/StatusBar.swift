@@ -35,9 +35,11 @@ final class StatusBar: NSObject, NSMenuDelegate {
         button.image = WorkspaceIcon.render(slots: slots, mode: mode, secureInput: secureInput, warning: warn, look: look)
         let focused = model.focusedWorkspace.name
         button.setAccessibilityLabel("Panespace, workspace \(focused)" + (mode.map { ", \($0) mode" } ?? ""))
-        button.toolTip = spacesWarning
-            ?? (secureInput ? "Secure Input is on (a password field is focused), so macOS is withholding keystrokes from Panespace."
-                            : "Panespace — workspace \(focused)")
+        // Only a warning gets a tooltip: re-setting one on every workspace switch leaves it stuck mid-screen on
+        // recent macOS. The workspace itself is in the icon and the accessibility label.
+        let tip = spacesWarning
+            ?? (secureInput ? "Secure Input is on (a password field is focused), so macOS is withholding keystrokes from Panespace." : nil)
+        if button.toolTip != tip { button.toolTip = tip }
     }
 
     // MARK: Menu
