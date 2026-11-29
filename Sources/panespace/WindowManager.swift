@@ -858,6 +858,7 @@ final class WindowManager {
             if let live = liveResize, live != id { return }  // our own re-tiling of its neighbours
             if !pressed { return }
             if resized, !w.isFloating, let f = frame {
+                if liveResize == nil { model.forgetMinimumSizes(around: id) }
                 liveResize = id
                 model.userResized(id, from: seenFrame[id] ?? lastApplied[id], to: f)
                 seenFrame[id] = f
@@ -867,7 +868,7 @@ final class WindowManager {
             border.hide()
             return
         }
-        if let frame { seenFrame[id] = frame }
+        if let frame { seenFrame[id] = frame; model.noteSeenSize(id, frame.size) }
         // Floating: wherever it goes (its app, Rectangle, a keyboard shortcut) is its new home.
         if w.isFloating {
             if let f = frame, !hiddenByUs.contains(id), onScreen(f) { model.syncFloatingFrame(id, f) }

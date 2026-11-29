@@ -385,6 +385,21 @@ public final class Model {
         setFocus(w)
     }
 
+    /// The user is resizing tiles by hand: ask the apps again instead of trusting minimums learned earlier. A
+    /// minimum read while an app was mid-resize (or one the app has since dropped) would otherwise block the drag
+    /// for good. Real minimums are learned again from the next layout.
+    public func forgetMinimumSizes(around id: WindowID) {
+        guard let ws = windows[id]?.workspace else { return }
+        for w in ws.root.windows { w.minSize = .zero }
+    }
+
+    /// The window was seen smaller than the minimum recorded for it: the app accepts that size after all.
+    public func noteSeenSize(_ id: WindowID, _ size: CGSize) {
+        guard let w = windows[id] else { return }
+        if size.width < w.minSize.width - 2 { w.minSize.width = size.width }
+        if size.height < w.minSize.height - 2 { w.minSize.height = size.height }
+    }
+
     /// A window came out bigger than its tile: the app has a minimum size. Tiles are laid out around it from now
     /// on. Returns whether that changed anything.
     @discardableResult
