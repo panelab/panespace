@@ -12,13 +12,13 @@ final class FocusBorder {
         window.hasShadow = false
         window.ignoresMouseEvents = true
         window.isReleasedWhenClosed = false
-        window.level = .floating
+        window.level = .normal  // stacked just above the focused window, so popups and overlays stay on top of it
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]  // never over a full-screen video
         window.contentView = view
     }
 
     /// `frame` in Accessibility coordinates.
-    func show(around frame: CGRect, width: CGFloat, radius: CGFloat, color: String) {
+    func show(around frame: CGRect, above windowID: CGWindowID, width: CGFloat, radius: CGFloat, color: String) {
         guard width > 0 else { return hide() }
         let outer = frame.insetBy(dx: -width, dy: -width)
         let h = NSScreen.screens.first?.frame.height ?? 0
@@ -27,7 +27,7 @@ final class FocusBorder {
         view.color = NSColor(hex: color) ?? .systemBlue
         view.needsDisplay = true
         window.setFrame(NSRect(x: outer.minX, y: h - outer.maxY, width: outer.width, height: outer.height), display: true)
-        window.orderFrontRegardless()
+        window.order(.above, relativeTo: Int(windowID))
     }
 
     func hide() { window.orderOut(nil) }

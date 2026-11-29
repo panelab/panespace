@@ -2216,7 +2216,7 @@ final class WindowManager {
             let frame = el.frame
             DispatchQueue.main.async {
                 guard let self, let frame, self.model.focusedWindow?.id == id, !self.spaces.activeIsFullscreen else { return }
-                self.border.show(around: frame, width: width, radius: radius, color: color)
+                self.border.show(around: frame, above: id, width: width, radius: radius, color: color)
             }
         }
     }
