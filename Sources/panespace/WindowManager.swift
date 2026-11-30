@@ -951,11 +951,11 @@ final class WindowManager {
             if let live = liveResize, live != id { return }  // our own re-tiling of its neighbours
             if !pressed { return }
             if resized, !w.isFloating, let f = frame {
-                if liveResize == nil { model.forgetMinimumSizes(around: id) }
                 liveResize = id
                 model.userResized(id, from: seenFrame[id] ?? lastApplied[id], to: f)
                 seenFrame[id] = f
                 liveApply()
+                clampLiveResize(id, f)
             }
             dragged[id] = (dragged[id] ?? false) || resized
             border.hide()
@@ -1156,6 +1156,15 @@ final class WindowManager {
             AXUIElementGetPid(el, &p)
             return p == pid
         }
+    }
+
+    /// A neighbour won't go any smaller (its app has a minimum size), so the window can't be as big as it's being
+    /// dragged: show where it will settle. Writing the frame back mid-drag fights the app's own live resize.
+    private func clampLiveResize(_ id: WindowID, _ f: CGRect) {
+        guard case .tiled(let r)? = model.placements()[id], f.width > r.width + 2 || f.height > r.height + 2 else {
+            return dropPreview.show(nil)
+        }
+        dropPreview.show(r)
     }
 
     /// A tiled window being dragged by its title bar, or a tab being torn off: show where it would land.
@@ -1426,6 +1435,8 @@ final class WindowManager {
         var minimizedNew: [WindowID: (el: AXUIElement, info: WindowInfo)] = [:]
         var hiddenPids = Set<pid_t>()
         var failedPids = Set<pid_t>()  // app didn't answer: keep its windows as they are
+        /// Apps that answered with no windows at all.
+        var emptyPids = Set<pid_t>()
         var goneApps = Set<pid_t>()
         var server: [WindowID: Bool]?  // window → on screen; nil when the window server didn't answer
         var newTrackers: [pid_t: AppTracker] = [:]
@@ -1510,6 +1521,7 @@ final class WindowManager {
                     lock.withLock { _ = result.failedPids.insert(pid) }
                     return
                 }
+                if windows.isEmpty { lock.withLock { _ = result.emptyPids.insert(pid) } }
                 let name = app.localizedName ?? ""
                 let bundle = app.bundleIdentifier ?? ""
                 var local: [WindowID: Seen] = [:]
@@ -1620,7 +1632,14 @@ final class WindowManager {
             if r.failedPids.contains(pid) { continue }  // app didn't answer this time; nothing changed
             // Gone from its app's list and either unknown to the window server or still on screen
             // (playing its close animation): closed. Off screen means another Space: wait (below).
-            let gone = r.goneApps.contains(pid) || r.server.map { $0[id] ?? true } ?? false
+            var gone = r.goneApps.contains(pid) || r.server.map { $0[id] ?? true } ?? false
+            // A busy app (Creative Cloud installing, an Electron app mid-reload) can answer with no windows at all
+            // while they're plainly on screen: a glitch, not every window closing at once. Wait for the window
+            // server to drop them (the 2-second watch rescans the app when it does) or for a few more answers.
+            if gone, !r.goneApps.contains(pid), r.emptyPids.contains(pid), r.server?[id] == true,
+               (missing[id] ?? 0) < 3 {
+                gone = false
+            }
             // Still in its app's list, so not closed, though on screen: going into full screen (the user is on, or
             // sliding to, its Space) or being minimized (the Dock animation). Checked before `gone`.
             if !r.goneApps.contains(pid), r.fullscreen.contains(id) {
