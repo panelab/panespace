@@ -28,6 +28,7 @@ client.focused    #5294e2 #5294e2 #ffffff #5294e2   #5294e2
 
 # ── Behaviour ───────────────────────────────────────────
 workspace_auto_back_and_forth no
+# workspaces per_output       # every display gets its own 1, 2, 3…: alt+N means N on the focused display
 focus_wrapping yes
 mouse_warping output          # move the mouse along when focus jumps to another monitor
 floating_modifier $mod        # hold it and drag: left = move, right = resize. A box shows where a tiled window lands.

@@ -42,6 +42,12 @@ final class FuzzTests: XCTestCase {
         for seed in UInt64(101)...115 { run(seed: seed, steps: 600, config: c) }
     }
 
+    /// Every display with its own workspaces, through plugs and unplugs.
+    func testRandomRunsWithPerOutputWorkspacesStayConsistent() {
+        let c = Config.parse("workspaces per_output")
+        for seed in UInt64(201)...215 { run(seed: seed, steps: 600, config: c) }
+    }
+
     private func run(seed: UInt64, steps: Int, config: Config = Config()) {
         var rng = SplitMix(seed)
         let m = Model(config: config, monitors: [main, ext])

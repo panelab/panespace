@@ -58,6 +58,9 @@ public struct Config {
     public var gestureFingers = 4
     /// Menu bar indicator look: number | pill | panes | circle | minimal (current workspace) or segmented | dots | tiles.
     public var workspaceIndicator = "number"
+    /// `workspaces per_output`: every display has its own 1, 2, 3…; `workspace number N` means N on the focused
+    /// display. Off (i3's default): one set of workspaces shared by all displays.
+    public var perOutputWorkspaces = false
     /// nil = leave the macOS menu bar/Dock alone; true/false = set immersive mode at startup.
     public var immersive: Bool?
     /// Focus border drawn around the focused window (i3: default_border pixel N / client.focused).
@@ -278,6 +281,12 @@ public struct Config {
                     warn("expected: workspace_indicator number|pill|panes|circle|minimal|segmented|dots|tiles")
                 }
             case "smart_gaps": c.smartGaps = bool(a.first)
+            case "workspaces":
+                switch a.first {
+                case "per_output": c.perOutputWorkspaces = true
+                case "global": c.perOutputWorkspaces = false
+                default: warn("expected: workspaces per_output|global")
+                }
             case "workspace_auto_back_and_forth": c.autoBackAndForth = bool(a.first)
             case "focus_follows_mouse": c.focusFollowsMouse = bool(a.first)
             case "mouse_warping": c.mouseWarping = a.first != "none"

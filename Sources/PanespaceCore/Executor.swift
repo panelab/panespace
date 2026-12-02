@@ -156,7 +156,7 @@ extension Model {
         case .workspaceOnOutput(let t, let o):
             // One monitor (or no such output): an ordinary switch.
             guard let m = resolveOutput(o) ?? monitor(focusedWorkspace.monitorID),
-                  let dst = resolveWorkspace(t, create: true) else { break }
+                  let dst = resolveWorkspace(t, create: true, on: m) else { break }
             if dst.monitorID != m.id {
                 place(dst, on: m)
                 if dst !== focusedWorkspace { previousWorkspaceName = focusedWorkspace.name }

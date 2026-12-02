@@ -193,7 +193,40 @@ public final class Model {
         return makeWorkspace(name: name, on: assignedMonitor(for: name) ?? focusedMonitor)
     }
 
+    // MARK: Per-display workspaces (`workspaces per_output`)
+
+    /// Internal name of display `m`'s workspace `n`: "N:<display>", so `number` is still N and names stay unique.
+    /// Unique even when another workspace of that name was moved to another display ("move workspace to output",
+    /// or its display was unplugged): then "N:<display> 2", "N:<display> 3"…
+    func perOutputName(_ n: Int, on m: Monitor) -> String {
+        let base = "\(n):\(m.name)"
+        var name = base, k = 2
+        while workspace(named: name) != nil { name = "\(base) \(k)"; k += 1 }
+        return name
+    }
+
+    /// Display `m`'s workspace number `n` (its own first, then one parked there from a display that's gone).
+    func perOutputWorkspace(_ n: Int, on m: Monitor, create: Bool) -> Workspace? {
+        let here = workspaces.filter { $0.monitorID == m.id && $0.number == n }
+        if let ws = here.first(where: { $0.homeMonitor == m.name }) ?? here.first { return ws }
+        guard create else { return nil }
+        return makeWorkspace(name: perOutputName(n, on: m), on: m)
+    }
+
+    /// What the user sees for a workspace: per display, just its number (or its own name past the number).
+    public func label(_ ws: Workspace) -> String {
+        guard config.perOutputWorkspaces, let i = ws.name.firstIndex(of: ":") else { return ws.name }
+        let suffix = String(ws.name[ws.name.index(after: i)...])
+        let names = monitors.map(\.name) + [ws.homeMonitor].compactMap { $0 }
+        return names.contains(where: { suffix.hasPrefix($0) }) ? String(ws.name[..<i]) : ws.name
+    }
+
     func initialWorkspaceName(for m: Monitor) -> String {
+        if config.perOutputWorkspaces {
+            var i = 1
+            while perOutputWorkspace(i, on: m, create: false) != nil || workspace(named: "\(i):\(m.name)") != nil { i += 1 }
+            return perOutputName(i, on: m)
+        }
         let assigned = config.workspaceOutputOrder.filter { assignedMonitor(for: $0)?.id == m.id }
         if let n = assigned.first(where: { workspace(named: $0) == nil }) { return n }
         var i = 1
@@ -202,15 +235,17 @@ public final class Model {
         return String(i)
     }
 
-    func resolveWorkspace(_ t: WorkspaceTarget, create: Bool) -> Workspace? {
+    func resolveWorkspace(_ t: WorkspaceTarget, create: Bool, on output: Monitor? = nil) -> Workspace? {
+        let perOutput = config.perOutputWorkspaces
         switch t {
         case .name(let n): return workspace(named: n, create: create)
         case .number(let s):
             let num = Int(String(s.prefix { $0.isASCII && $0.isNumber }))
+            if perOutput, let num { return perOutputWorkspace(num, on: output ?? focusedMonitor, create: create) }
             if let num, let ws = sortedWorkspaces.first(where: { $0.number == num }) { return ws }
             return workspace(named: s, create: create)
         case .next, .prev, .nextOnOutput, .prevOnOutput:
-            let onOutput = t == .nextOnOutput || t == .prevOnOutput
+            let onOutput = perOutput || t == .nextOnOutput || t == .prevOnOutput
             let list = sortedWorkspaces.filter { !onOutput || $0.monitorID == focusedWorkspace.monitorID }
             guard let i = list.firstIndex(where: { $0 === focusedWorkspace }), list.count > 1 else { return nil }
             let fwd = t == .next || t == .nextOnOutput

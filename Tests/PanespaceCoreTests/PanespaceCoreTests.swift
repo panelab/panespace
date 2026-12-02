@@ -1198,3 +1198,69 @@ final class FnAndWhichKeyTests: XCTestCase {
         ])
     }
 }
+
+/// `workspaces per_output`: every display has its own 1, 2, 3…, and numbers mean the focused display's.
+final class PerOutputWorkspaceTests: XCTestCase {
+    var m: Model!
+    override func setUp() { m = Model(config: Config.parse("workspaces per_output"), monitors: [mon1, mon2]) }
+    func add(_ id: WindowID, at x: CGFloat) {
+        m.addWindow(id, info: WindowInfo(app: "A"), floating: false,
+                    frame: CGRect(x: x, y: 10, width: 100, height: 100), useMonitorOfFrame: true)
+    }
+
+    func testEachDisplayStartsOnItsOwnOne() {
+        XCTAssertEqual(m.visible[1].map(m.label), "1")
+        XCTAssertEqual(m.visible[2].map(m.label), "1")
+        XCTAssertFalse(m.visible[1] === m.visible[2])
+    }
+
+    func testNumbersMeanTheFocusedDisplays() {
+        add(1, at: 10)
+        add(2, at: 1500)
+        m.osFocused(1)
+        m.run("workspace number 2")
+        XCTAssertEqual(m.focusedMonitor.id, 1)
+        XCTAssertEqual(m.label(m.focusedWorkspace), "2")
+        XCTAssertEqual(m.visible[2]?.monitorID, 2)
+        XCTAssertTrue(m.windows[2]?.workspace === m.visible[2])  // the other display didn't change
+        m.run("focus output next")
+        XCTAssertEqual(m.focusedMonitor.id, 2)
+        m.run("workspace number 2")                              // display 2's own 2, not display 1's
+        XCTAssertEqual(m.focusedMonitor.id, 2)
+        XCTAssertEqual(m.label(m.focusedWorkspace), "2")
+        XCTAssertEqual(m.focusedWorkspace.monitorID, 2)
+        XCTAssertEqual(m.label(m.visible[1]!), "2")
+        m.run("workspace number 1")
+        XCTAssertTrue(m.windows[2]?.workspace === m.focusedWorkspace)
+    }
+
+    func testMoveToNumberStaysOnTheDisplay() {
+        add(1, at: 10)
+        m.osFocused(1)
+        m.run("move container to workspace number 3")
+        XCTAssertEqual(m.windows[1]?.workspace?.monitorID, 1)
+        XCTAssertEqual(m.windows[1]?.workspace.map(m.label), "3")
+        m.run("workspace number 3")
+        m.run("move container to output next")                     // across displays: the output command
+        XCTAssertEqual(m.windows[1]?.workspace?.monitorID, 2)
+    }
+
+    func testNextPrevStayOnTheDisplay() {
+        add(1, at: 10)
+        m.osFocused(1)
+        m.run("workspace number 2")
+        add(2, at: 10)
+        m.run("workspace next")
+        XCTAssertEqual(m.focusedMonitor.id, 1)
+        XCTAssertEqual(m.label(m.focusedWorkspace), "1")
+    }
+
+    func testUnplugAndReplug() {
+        add(1, at: 1500)
+        m.setMonitors([mon1])
+        XCTAssertEqual(m.windows[1]?.workspace?.monitorID, 1)
+        m.setMonitors([mon1, mon2])
+        XCTAssertEqual(m.windows[1]?.workspace?.monitorID, 2)
+        XCTAssertEqual(m.windows[1]?.workspace.map(m.label), "1")
+    }
+}

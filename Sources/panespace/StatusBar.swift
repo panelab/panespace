@@ -22,8 +22,12 @@ final class StatusBar: NSObject, NSMenuDelegate {
     }
 
     func update(model: Model, secureInput: Bool, spacesWarning: String?) {
-        let slots = model.sortedWorkspaces.filter { !$0.isEmpty || model.isVisible($0) }.map { ws in
-            WorkspaceIcon.Slot(label: WorkspaceIcon.label(ws.name),
+        // Per display: the focused display's own workspaces (the others have their own 1, 2, 3…).
+        let here = model.focusedWorkspace.monitorID
+        let slots = model.sortedWorkspaces.filter {
+            (!$0.isEmpty || model.isVisible($0)) && (!model.config.perOutputWorkspaces || $0.monitorID == here)
+        }.map { ws in
+            WorkspaceIcon.Slot(label: WorkspaceIcon.label(model.label(ws)),
                                style: ws === model.focusedWorkspace ? .focused : model.isVisible(ws) ? .visible : .occupied)
         }
         let mode = model.mode == "default" ? nil : model.mode
@@ -33,7 +37,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         guard key != renderedKey, let button = item?.button else { return }  // re-render only on change
         renderedKey = key
         button.image = WorkspaceIcon.render(slots: slots, mode: mode, secureInput: secureInput, warning: warn, look: look)
-        let focused = model.focusedWorkspace.name
+        let focused = model.label(model.focusedWorkspace)
         button.setAccessibilityLabel("Panespace, workspace \(focused)" + (mode.map { ", \($0) mode" } ?? ""))
         // Only a warning gets a tooltip: re-setting one on every workspace switch leaves it stuck mid-screen on
         // recent macOS. The workspace itself is in the icon and the accessibility label.
@@ -127,22 +131,25 @@ final class StatusBar: NSObject, NSMenuDelegate {
         var apps: [String] = []
         for w in ws.allWindows where !apps.contains(w.info.app) { apps.append(w.info.app) }
         let focused = ws === model.focusedWorkspace
-        let item = menuItem(ws.name, #selector(switchWorkspace(_:)),
-                            shortcut: ["workspace number \(ws.name)", "workspace \(ws.name)", "workspace \"\(ws.name)\""])
+        let shown = model.label(ws)
+        // Per display, alt+N means N on the focused display: show the key only for that display's workspaces.
+        let keyApplies = !model.config.perOutputWorkspaces || ws.monitorID == model.focusedWorkspace.monitorID
+        let item = menuItem(shown, #selector(switchWorkspace(_:)),
+                            shortcut: keyApplies ? ["workspace number \(shown)", "workspace \(ws.name)", "workspace \"\(ws.name)\""] : [])
         item.representedObject = ws.name
         item.state = focused ? .on : .off
-        item.image = WorkspaceIcon.menuBadge(ws.name, filled: focused, look: WorkspaceIcon.Look(rawValue: model.config.workspaceIndicator) ?? .number)
+        item.image = WorkspaceIcon.menuBadge(shown, filled: focused, look: WorkspaceIcon.Look(rawValue: model.config.workspaceIndicator) ?? .number)
 
         let font = NSFont.menuFont(ofSize: 0)
         let primary: [NSAttributedString.Key: Any] = [.font: font]
         let secondary: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.secondaryLabelColor]
         let title = NSMutableAttributedString()
-        if ws.number == nil { title.append(NSAttributedString(string: ws.name + "  ", attributes: primary)) }
+        if ws.number == nil { title.append(NSAttributedString(string: shown + "  ", attributes: primary)) }
         if apps.isEmpty {
             title.append(NSAttributedString(string: "Empty", attributes: secondary))
         } else {
-            let shown = apps.prefix(3).joined(separator: ", ")
-            title.append(NSAttributedString(string: shown, attributes: ws.number == nil ? secondary : primary))
+            let names = apps.prefix(3).joined(separator: ", ")
+            title.append(NSAttributedString(string: names, attributes: ws.number == nil ? secondary : primary))
             if apps.count > 3 { title.append(NSAttributedString(string: " +\(apps.count - 3)", attributes: secondary)) }
         }
         if model.monitors.count > 1, let m = model.monitor(ws.monitorID) {
