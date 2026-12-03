@@ -1263,4 +1263,41 @@ final class PerOutputWorkspaceTests: XCTestCase {
         XCTAssertEqual(m.windows[1]?.workspace?.monitorID, 2)
         XCTAssertEqual(m.windows[1]?.workspace.map(m.label), "1")
     }
+
+    func testUnpluggedDisplaysWorkspacesNeverTakeANumberHere() {
+        add(1, at: 10)
+        m.run("focus output next")
+        m.run("workspace number 2")
+        add(2, at: 1500)                                           // display 2's own 2
+        m.setMonitors([mon1])
+        m.run("workspace number 2")                                // display 1's 2: new and empty, not display 2's
+        XCTAssertEqual(m.focusedMonitor.id, 1)
+        XCTAssertTrue(m.focusedWorkspace.isEmpty)
+        XCTAssertFalse(m.windows[2]?.workspace === m.focusedWorkspace)
+        XCTAssertTrue(m.windows[2].flatMap(\.workspace).map(m.isAway) ?? false)
+        XCTAssertEqual(m.windows[2]?.workspace.map(m.label), "2 (DELL U2720Q)")
+    }
+
+    func testRestoredWorkspaceGoesToItsOwnDisplay() {
+        m.addWindow(5, info: WindowInfo(app: "A"), floating: false, frame: nil, workspaceName: "3:DELL U2720Q")
+        XCTAssertEqual(m.windows[5]?.workspace?.monitorID, 2)
+        m.setMonitors([mon1])
+        let mm = Model(config: Config.parse("workspaces per_output"), monitors: [mon1])
+        mm.addWindow(6, info: WindowInfo(app: "A"), floating: false, frame: nil, workspaceName: "3:DELL U2720Q")
+        mm.run("workspace number 3")                               // still display 2's, so not this one
+        XCTAssertFalse(mm.windows[6]?.workspace === mm.focusedWorkspace)
+        mm.setMonitors([mon1, mon2])
+        XCTAssertEqual(mm.windows[6]?.workspace?.monitorID, 2)
+    }
+
+    func testPointerPicksTheFocusedDisplay() {
+        add(1, at: 10)
+        m.osFocused(1)
+        XCTAssertTrue(m.pointerEntered(CGPoint(x: 1500, y: 100)))
+        XCTAssertEqual(m.focusedMonitor.id, 2)
+        XCTAssertFalse(m.pointerEntered(CGPoint(x: 1600, y: 100)))  // same display: nothing to do
+        m.run("workspace number 2")
+        XCTAssertEqual(m.focusedWorkspace.monitorID, 2)
+        XCTAssertTrue(m.visible[1] === m.windows[1]?.workspace)     // the laptop kept its workspace
+    }
 }

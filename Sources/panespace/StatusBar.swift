@@ -26,6 +26,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         let here = model.focusedWorkspace.monitorID
         let slots = model.sortedWorkspaces.filter {
             (!$0.isEmpty || model.isVisible($0)) && (!model.config.perOutputWorkspaces || $0.monitorID == here)
+                && (!model.isAway($0) || model.isVisible($0))
         }.map { ws in
             WorkspaceIcon.Slot(label: WorkspaceIcon.label(model.label(ws)),
                                style: ws === model.focusedWorkspace ? .focused : model.isVisible(ws) ? .visible : .occupied)

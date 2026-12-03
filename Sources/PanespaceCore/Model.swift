@@ -190,7 +190,24 @@ public final class Model {
     func workspace(named name: String, create: Bool) -> Workspace? {
         if let ws = workspace(named: name) { return ws }
         guard create, !name.isEmpty else { return nil }
+        // A display's own workspace ("2:<display>", e.g. from a restored session) belongs to that display, even
+        // while it's unplugged: its home stays there so it never takes over another display's number.
+        if let home = perOutputHome(of: name) {
+            let ws = makeWorkspace(name: name, on: assignedMonitor(for: name) ?? monitors.first { $0.name == home } ?? focusedMonitor)
+            ws.homeMonitor = home
+            return ws
+        }
         return makeWorkspace(name: name, on: assignedMonitor(for: name) ?? focusedMonitor)
+    }
+
+    /// The display named in a per-display workspace name "N:<display>" or "N:<display> K", if it is one.
+    func perOutputHome(of name: String) -> String? {
+        guard config.perOutputWorkspaces, let i = name.firstIndex(of: ":"),
+              Int(name[..<i]) != nil else { return nil }
+        var home = String(name[name.index(after: i)...])
+        if let sp = home.lastIndex(of: " "), Int(home[home.index(after: sp)...]) != nil,
+           !monitors.contains(where: { $0.name == home }) { home = String(home[..<sp]) }
+        return home.isEmpty ? nil : home
     }
 
     // MARK: Per-display workspaces (`workspaces per_output`)
@@ -205,20 +222,38 @@ public final class Model {
         return name
     }
 
-    /// Display `m`'s workspace number `n` (its own first, then one parked there from a display that's gone).
+    /// Display `m`'s own workspace number `n`. Never another display's: each display keeps its own 1, 2, 3…,
+    /// and one parked here while its display is unplugged is reached from the menu bar, not by number.
     func perOutputWorkspace(_ n: Int, on m: Monitor, create: Bool) -> Workspace? {
-        let here = workspaces.filter { $0.monitorID == m.id && $0.number == n }
-        if let ws = here.first(where: { $0.homeMonitor == m.name }) ?? here.first { return ws }
+        if let ws = workspaces.first(where: { $0.monitorID == m.id && $0.number == n && $0.homeMonitor == m.name }) { return ws }
         guard create else { return nil }
         return makeWorkspace(name: perOutputName(n, on: m), on: m)
+    }
+
+    /// Per display: a workspace parked away from its own display (unplugged), kept out of the number strip.
+    public func isAway(_ ws: Workspace) -> Bool {
+        guard config.perOutputWorkspaces, let home = ws.homeMonitor else { return false }
+        return monitor(ws.monitorID)?.name != home
     }
 
     /// What the user sees for a workspace: per display, just its number (or its own name past the number).
     public func label(_ ws: Workspace) -> String {
         guard config.perOutputWorkspaces, let i = ws.name.firstIndex(of: ":") else { return ws.name }
         let suffix = String(ws.name[ws.name.index(after: i)...])
+        // On its own display: just the number. Parked on another one (its display is unplugged): say whose it is.
         let names = monitors.map(\.name) + [ws.homeMonitor].compactMap { $0 }
-        return names.contains(where: { suffix.hasPrefix($0) }) ? String(ws.name[..<i]) : ws.name
+        guard let home = ws.homeMonitor, names.contains(where: { suffix.hasPrefix($0) }) else { return ws.name }
+        return monitor(ws.monitorID)?.name == home ? String(ws.name[..<i]) : "\(ws.name[..<i]) (\(home))"
+    }
+
+    /// `workspaces per_output`: the pointer went onto another display, which becomes the focused one (its shown
+    /// workspace and window), so alt+N and new windows go there. Returns whether focus moved.
+    @discardableResult
+    public func pointerEntered(_ p: CGPoint) -> Bool {
+        guard config.perOutputWorkspaces, let m = monitor(containing: p), m.id != focusedMonitor.id,
+              let ws = visible[m.id] else { return false }
+        switchTo(ws)
+        return true
     }
 
     func initialWorkspaceName(for m: Monitor) -> String {

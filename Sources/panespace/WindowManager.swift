@@ -648,7 +648,7 @@ final class WindowManager {
             if caps { CapsLock.enable() } else { CapsLock.disable() }
             capsActive = caps
         }
-        tap.setBindings(model.config.modes[model.mode] ?? [:], trackMouseMoves: model.config.focusFollowsMouse,
+        tap.setBindings(model.config.modes[model.mode] ?? [:], trackMouseMoves: model.config.focusFollowsMouse || model.config.perOutputWorkspaces,
                         floatingModifier: model.config.floatingModifier, capsLock: caps,
                         interceptFullscreen: model.config.interceptNativeFullscreen,
                         oneShot: model.config.oneShotModes.contains(model.mode),
@@ -1221,10 +1221,17 @@ final class WindowManager {
     }
 
     private func mouseMoved(_ p: CGPoint) {
-        guard model.config.focusFollowsMouse, !tap.isMouseDown, Date().timeIntervalSince(lastMouseMove) > 0.05 else { return }
+        guard !tap.isMouseDown, Date().timeIntervalSince(lastMouseMove) > 0.05 else { return }
         lastMouseMove = Date()
         // Over a full-screen video the tiles underneath aren't there to hover.
         if spaces.activeIsFullscreen || Date() < fullscreenGuardUntil { return }
+        // Per-display workspaces: the display under the pointer is the focused one, empty or not.
+        if model.pointerEntered(p) {
+            workspaceSwitchedAt = Date()
+            apply(warp: false)
+            return
+        }
+        guard model.config.focusFollowsMouse else { return }
         guard let w = model.window(at: p), w.id != model.focusedWindow?.id else { return }
         // Something not tiled may be on top of that tile (a webcam overlay, a recorder's HUD, a picture-in-
         // picture, a floating panel): the pointer is on that, not on the tile, so leave focus where it is.
