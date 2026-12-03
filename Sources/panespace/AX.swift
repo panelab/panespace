@@ -105,7 +105,9 @@ extension AXUIElement {
 /// Reads what classification needs from a window (a few AX calls), for `WindowTraits.kind`.
 func traits(_ w: AXUIElement, bundleID: String, layer: Int?) -> WindowTraits {
     let role = w.role ?? ""
-    guard role == kAXWindowRole, layer ?? 0 == 0 else { return WindowTraits(bundleID: bundleID, role: role, layer: layer) }
+    // Adobe's newer apps (Premiere 2026) report their main window as an AXLayoutArea: read it like a window.
+    let windowLike = role == kAXWindowRole || (role == "AXLayoutArea" && bundleID.hasPrefix("com.adobe."))
+    guard windowLike, layer ?? 0 == 0 else { return WindowTraits(bundleID: bundleID, role: role, layer: layer) }
     let fs = w.element(kAXFullScreenButtonAttribute)
     return WindowTraits(bundleID: bundleID, role: role, subrole: w.subrole ?? "", title: w.title,
                         identifier: w.string("AXIdentifier"),

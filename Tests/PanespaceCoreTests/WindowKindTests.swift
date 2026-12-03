@@ -46,5 +46,11 @@ final class WindowKindTests: XCTestCase {
         XCTAssertEqual(kind(.init(bundleID: "org.qutebrowser.qutebrowser", subrole: "AXDialog", title: "GitHub")), .tile)
         // #1293 Adobe apps have no working full-screen button.
         XCTAssertEqual(kind(.init(bundleID: "com.adobe.Photoshop", title: "Untitled-1", fullScreenButtonEnabled: nil)), .tile)
+        // Premiere 2026's main window is an AXLayoutArea / AXDialog with every title-bar button; its dialogs aren't.
+        XCTAssertEqual(kind(.init(bundleID: "com.adobe.PremierePro.27", role: "AXLayoutArea", subrole: "AXDialog",
+                                  title: "/Users/nees/Documents/Adobe/Premiere Pro/cloudflare-youtube")), .tile)
+        XCTAssertEqual(kind(.init(bundleID: "com.adobe.PremierePro.27", subrole: "AXDialog", title: "Export Settings",
+                                  hasMinimizeButton: false, fullScreenButtonEnabled: nil)), .float)
+        XCTAssertEqual(kind(.init(bundleID: "com.example.app", role: "AXLayoutArea", subrole: "AXDialog", title: "x")), .ignore)
     }
 }

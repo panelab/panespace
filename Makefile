@@ -22,7 +22,7 @@ SPARKLE_KEY_FILE ?=
 # The release signing key's public half (`make sparkle-keys`). Without it, the app builds but never updates.
 SPARKLE_PUBKEY = $(strip $(if $(wildcard Resources/sparkle-public-key),$(shell cat Resources/sparkle-public-key)))
 
-.PHONY: build test icon app dist install uninstall login-item caps-login-item no-login-item clean cert sparkle-keys
+.PHONY: build test icon app dist install uninstall login-item caps-login-item no-login-item clean cert sparkle-keys dev prod
 
 build:
 	swift build -c release $(ARCH_FLAGS)
@@ -136,6 +136,66 @@ install: app
 	@echo "installed $(APPS_DIR)/Panespace.app and $(APPS_DIR)/Caps.app; CLIs in $(BIN_DIR)"
 	@echo "start: open $(APPS_DIR)/Panespace.app $(APPS_DIR)/Caps.app   (grant Accessibility to each when asked)"
 
+# ── Dev build vs. the release app ───────────────────────────────────────────────────────────────────────────
+# The release app (/Applications/Panespace.app, app.panespace.Panespace) updates itself with Sparkle. A build from
+# this tree is "Panespace Dev" (app.panespace.PanespaceDev): its own name, bundle ID and Accessibility entry, so
+# granting one never revokes the other. Only one window manager runs at a time:
+#   make dev    build, install ~/Applications/PanespaceDev.app, stop the release app and run the dev build
+#   make prod   stop the dev build and run the release app again (it starts at login; the dev build never does)
+PROD_APP   ?= /Applications/Panespace.app
+DEV_APP     = $(APPS_DIR)/PanespaceDev.app
+DEV_LABEL   = app.panespace.PanespaceDev
+# Not in ~/Library/LaunchAgents, so the dev build never starts at login alongside the release app.
+DEV_AGENT_DIR = $(HOME)/.local/share/panespace
+DEV_AGENT   = $(DEV_AGENT_DIR)/$(DEV_LABEL).plist
+PROD_AGENT  = $(AGENTS)/app.panespace.Panespace.plist
+
+# $(call agent_plist,label,executable,log,file): a launchd agent for one of the two apps.
+define agent_plist
+	printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+	  '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+	  '<plist version="1.0"><dict>' \
+	  '<key>Label</key><string>$(1)</string>' \
+	  '<key>ProgramArguments</key><array><string>$(2)</string></array>' \
+	  '<key>RunAtLoad</key><true/>' \
+	  '<key>AssociatedBundleIdentifiers</key><string>$(1)</string>' \
+	  '<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>' \
+	  '<key>ProcessType</key><string>Interactive</string>' \
+	  '<key>StandardErrorPath</key><string>$(HOME)/Library/Logs/$(3)</string>' \
+	  '</dict></plist>' > "$(4)"
+endef
+
+# Stops whichever Panespace is running (dev or release).
+define stop_both
+	@launchctl bootout gui/$$(id -u)/$(DEV_LABEL) 2>/dev/null; launchctl bootout gui/$$(id -u)/app.panespace.Panespace 2>/dev/null; \
+	  pkill -x panespace 2>/dev/null; sleep 0.5; true
+endef
+
+dev: build
+	$(call bundle,PanespaceDev,panespace,Info.plist,AppIcon.icns,sparkle)
+	/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $(DEV_LABEL)" -c "Set :CFBundleName Panespace Dev" \
+	  -c "Set :CFBundleDisplayName Panespace Dev" \
+	  -c "Delete :SUPublicEDKey" PanespaceDev.app/Contents/Info.plist
+	codesign --force --sign "$(SIGN_ID)" --identifier $(DEV_LABEL) PanespaceDev.app
+	$(stop_both)
+	mkdir -p $(APPS_DIR) $(BIN_DIR) $(DEV_AGENT_DIR)
+	ditto PanespaceDev.app $(DEV_APP).new && mv $(DEV_APP) $(DEV_APP).old 2>/dev/null; mv $(DEV_APP).new $(DEV_APP)
+	rm -rf $(DEV_APP).old
+	ln -sf $(DEV_APP)/Contents/MacOS/panespace $(BIN_DIR)/panespace-dev
+	$(call agent_plist,$(DEV_LABEL),$(DEV_APP)/Contents/MacOS/panespace,panespace-dev.log,$(DEV_AGENT))
+	launchctl bootstrap gui/$$(id -u) "$(DEV_AGENT)"
+	@echo "running Panespace Dev ($(DEV_APP)); log: ~/Library/Logs/panespace-dev.log; back to the release app: make prod"
+	@echo "first time only: allow \"Panespace Dev\" in System Settings → Privacy & Security → Accessibility"
+
+prod:
+	@test -d $(PROD_APP) || { echo "no $(PROD_APP): download it from https://github.com/$(REPO)/releases"; exit 1; }
+	$(stop_both)
+	mkdir -p $(AGENTS) $(BIN_DIR)
+	ln -sf $(PROD_APP)/Contents/MacOS/panespace $(BIN_DIR)/panespace
+	$(call agent_plist,app.panespace.Panespace,$(PROD_APP)/Contents/MacOS/panespace,panespace.log,$(PROD_AGENT))
+	launchctl bootstrap gui/$$(id -u) $(PROD_AGENT)
+	@echo "running the release app ($(PROD_APP)); it starts at login and updates itself"
+
 login-item:
 	$(call agent,Panespace,panespace)
 	@echo "panespace now starts at login (log: ~/Library/Logs/panespace.log)"
@@ -153,7 +213,7 @@ uninstall: no-login-item
 	rm -rf $(APPS_DIR)/Panespace.app $(APPS_DIR)/Caps.app $(BIN_DIR)/panespace $(BIN_DIR)/caps
 
 clean:
-	rm -rf .build dist Panespace.app Caps.app
+	rm -rf .build dist Panespace.app PanespaceDev.app Caps.app
 
 # End-to-end: drives the running daemon with real test windows on a workspace of its own ("e2e") and checks the
 # screen against the model. Takes about a minute; don't use the Mac meanwhile.

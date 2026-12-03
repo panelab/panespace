@@ -49,7 +49,9 @@ public struct WindowTraits: Equatable {
 
     /// After AeroSpace/yabai's heuristics, plus the fixes for what they got wrong.
     public var kind: WindowKind {
-        guard role == "AXWindow" else { return .ignore }
+        let adobe = bundleID.hasPrefix("com.adobe.")
+        // Adobe's newer apps (Premiere 2026) report their main window as an AXLayoutArea / AXDialog.
+        guard role == "AXWindow" || (adobe && role == "AXLayoutArea") else { return .ignore }
         // Above normal windows: menus, overlays, screen-recorder pills, picture-in-picture, HUDs.
         if let layer, layer != 0 { return .ignore }
         let bare = !hasCloseButton && title.isEmpty  // no close button, no title: a popup, not a window
@@ -65,6 +67,9 @@ public struct WindowTraits: Equatable {
         case "AXDialog":
             // qutebrowser's main windows are dialogs; its page popups have neither title nor close button.
             if bundleID == "org.qutebrowser.qutebrowser", hasCloseButton, !title.isEmpty { return .tile }
+            // Adobe main windows as dialogs: the full set of title-bar buttons, resizable. Real dialogs
+            // (export settings, preferences) have no minimize or full-screen button.
+            if adobe, hasCloseButton, hasMinimizeButton, fullScreenButtonEnabled == true, sizeSettable { return .tile }
             return bare ? .ignore : .float
         case "AXFloatingWindow", "AXSystemDialog":
             return bare ? .ignore : .float

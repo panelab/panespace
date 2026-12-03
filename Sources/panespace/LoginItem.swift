@@ -3,7 +3,8 @@ import Foundation
 /// "Open at Login": the per-user launchd agent that `make login-item` also installs. Its KeepAlive
 /// relaunches panespace after a crash, so windows parked on hidden workspaces never stay stranded.
 enum LoginItem {
-    static let label = "app.panespace.Panespace"
+    /// The app's own bundle ID: the release app and the dev build (app.panespace.PanespaceDev) each have their own.
+    static let label = Bundle.main.bundleIdentifier ?? "app.panespace.Panespace"
 
     static var plistURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/\(label).plist")
