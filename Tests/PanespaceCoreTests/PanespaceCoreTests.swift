@@ -902,13 +902,18 @@ final class ParserTests: XCTestCase {
         let c = Config.parse(DefaultConfig.text)
         XCTAssertEqual(c.warnings, [])
         XCTAssertEqual(c.gaps.inner, 8)
-        XCTAssertEqual(c.modes.keys.sorted(), ["default", "resize"])
-        XCTAssertEqual(c.modes["default"]?[KeyCombo(keyCode: 0x04, modifiers: [.control, .option])], "focus left")
-        XCTAssertEqual(c.modes["default"]?[KeyCombo(keyCode: 0x12, modifiers: [.control, .option, .shift])],
-                       "move container to workspace number 1")
+        XCTAssertEqual(c.modes.keys.sorted(), ["default", "leader", "resize"])
+        // Only alt+number, alt+shift+number and alt+space: every other shortcut stays with the apps.
+        let def = c.modes["default"] ?? [:]
+        XCTAssertEqual(def.count, 21)
+        XCTAssertEqual(def[KeyCombo(keyCode: 0x12, modifiers: [.option])], "workspace number 1")
+        XCTAssertEqual(def[KeyCombo(keyCode: 0x12, modifiers: [.option, .shift])], "move container to workspace number 1")
+        XCTAssertEqual(def[KeyCombo(keyCode: 0x31, modifiers: [.option])], "mode \"leader\"")
+        XCTAssertEqual(c.modes["leader"]?[KeyCombo(keyCode: 0x00, modifiers: [])], "focus left")
         XCTAssertEqual(c.modes["resize"]?[KeyCombo(keyCode: 0x35, modifiers: [])], "mode \"default\"")
         XCTAssertEqual(c.rules.count, 2)
-        XCTAssertEqual(c.floatingModifier, [.control, .option])
+        XCTAssertNil(c.floatingModifier)
+        XCTAssertFalse(c.workspaceScroll)
         XCTAssertEqual(c.workspaceIndicator, "number")
     }
 

@@ -56,31 +56,38 @@ Before you start:
 
 ## Keys
 
-`$mod` is ⌃⌥ by default. Change it with `set $mod caps | alt | cmd | hyper`, or from the menu bar.
+Panespace takes only three shortcuts, so every other key, alt+drag and alt+scroll stay with your apps. `$mod` is ⌥ (alt) by default; change it with `set $mod ctrl+alt | caps | cmd | hyper`, or from the menu bar.
 
 | Keys | Action |
 |---|---|
-| `$mod+h/j/k/l` or arrows | Focus left / down / up / right |
-| `$mod+Shift+h/j/k/l` | Move the window |
 | `$mod+1…0` | Switch to workspace 1…10 |
 | `$mod+Shift+1…0` | Move the window to a workspace |
-| `$mod+b` / `$mod+v` | Split horizontally / vertically |
-| `$mod+w` / `$mod+s` / `$mod+e` | Tabbed / stacking / toggle split |
-| `$mod+f` / `$mod+Shift+f` | Fullscreen / immersive mode |
-| `$mod+Shift+space` | Float or tile the window |
-| `$mod+;` / `$mod+Shift+;` | Window hints: jump to / swap with a window |
-| `$mod+/` | Search all windows |
-| `$mod+r` | Resize mode: `hjkl` or arrows, `b` to balance, Esc to leave |
-| `$mod+Shift+q` | Close the window |
-| `$mod+Shift+c` / `$mod+Shift+e` | Reload the config / quit |
+| `$mod+space` | Leader: then **one** key (a panel lists them) |
+
+After `$mod+space`:
+
+| Key | Action |
+|---|---|
+| `space` | Search all windows |
+| `a/s/w/d` · `Shift+a/s/w/d` | Focus · move the window left / down / up / right |
+| `j` / `Shift+j` | Window hints: jump to / swap with a window |
+| `e` / `g` | Toggle split / tabbed |
+| `t` / `f` / `z` | Float or tile / fullscreen / zoom |
+| `r` | Resize mode: `hjkl` or arrows, `b` to balance, Esc to leave |
+| `Tab` | Last workspace |
+| `x` / `` ` `` | Move the workspace / focus to the other display |
+| `q` | Close the window |
+| `Shift+r` / `Shift+e` | Reload the config / quit |
+
+Want i3-style direct keys instead? Add your own `bindsym $mod+h focus left` and so on; any i3 binding works.
 
 ## Configuration
 
-Panespace writes a commented default config to `~/.config/panespace/config` on first run. Edit it from the menu bar (**Settings → Edit Config…**) and reload with `$mod+Shift+c`.
+Panespace writes a commented default config to `~/.config/panespace/config` on first run. Edit it from the menu bar (**Settings → Edit Config…**) it reloads when you save.
 
 ```
-set $mod ctrl+alt
-bindsym $mod+Return exec open -na Ghostty
+set $mod alt
+bindsym $mod+Return exec open -na Ghostty   # add any i3 binding you like
 
 gaps inner 8
 smart_gaps on
@@ -88,7 +95,7 @@ focus_follows_mouse no
 animations yes                     # animation_duration 180 (ms)
 gestures yes                       # gesture_fingers 4 (or 3)
 workspace_indicator number         # menu bar: number | pill | panes | circle | minimal | segmented | dots | tiles
-floating_modifier $mod             # $mod+drag moves, $mod+right-drag resizes
+floating_modifier $mod             # opt in: $mod+drag moves, $mod+right-drag resizes (off by default)
 
 workspace 9 output secondary
 assign [app="^Slack$"] → 9

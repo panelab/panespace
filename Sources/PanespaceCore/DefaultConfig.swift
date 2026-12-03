@@ -1,17 +1,18 @@
 public enum DefaultConfig {
     public static let text = #"""
 # panespace config — i3 syntax. Lives at ~/.config/panespace/config
-# Reload with $mod+Shift+c (or `panespace msg reload`).
+# Reload: alt+space then shift+r (or `panespace msg reload`). Saving the file reloads it too.
 #
 # Modifiers: alt (Mod1), cmd (Mod4/super), ctrl, shift, hyper (all four), meh (ctrl+alt+shift)
 # Criteria:  [app="regex"] [bundle_id="regex"] [title="regex"] [floating] [tiling]
 #            (i3's class/instance are accepted as aliases of app)
 # Find names for rules with: panespace list-windows
 
-# ctrl+alt (⌃⌥) is free in almost every Mac app. Plain alt would steal app shortcuts and the
-# special characters alt types (∑, †, …). Or make Caps Lock the panespace key, no other app needed:
-#   set $mod caps
-set $mod ctrl+alt
+# Panespace takes only three things, so every other shortcut stays with your apps:
+#   alt+1…0        switch workspace          alt+shift+1…0   move the window there
+#   alt+space      the leader: then ONE key for everything else (a panel lists them)
+# Other modifiers: ctrl+alt, cmd, hyper, or Caps Lock (set $mod caps).
+set $mod alt
 
 # ── Look ────────────────────────────────────────────────
 gaps inner 8
@@ -31,8 +32,8 @@ workspace_auto_back_and_forth no
 # workspaces per_output       # every display gets its own 1, 2, 3…: alt+N means N on the focused display
 focus_wrapping yes
 mouse_warping output          # move the mouse along when focus jumps to another monitor
-floating_modifier $mod        # hold it and drag: left = move, right = resize. A box shows where a tiled window lands.
-workspace_scroll yes          # hold floating_modifier and scroll to go to the next/previous workspace
+# floating_modifier $mod      # hold it and drag: left = move, right = resize. Off: alt+drag goes to the app
+workspace_scroll no           # yes: hold floating_modifier and scroll to go to the next/previous workspace
 which_key yes                 # while a mode (resize, a leader) is on, a panel lists its keys
 focus_follows_mouse no
 focus_on_window_activation smart   # an app bringing itself forward doesn't pull you to its workspace; Cmd-Tab and clicks still do. "focus" = always go there
@@ -43,62 +44,10 @@ animation_duration 180        # milliseconds until a move looks finished (it mov
 gestures yes                  # trackpad: swipe sideways to switch workspace, up/down to zoom the window
 gesture_fingers 4             # 3 or 4; turn off macOS's own swipes with the same count (System Settings → Trackpad)
 
-# ── Launch ──────────────────────────────────────────────
-# Pick your terminal: open -na Ghostty | open -na kitty | open -na Alacritty | open -na iTerm
-bindsym $mod+Return exec osascript -e 'tell application "Terminal" to do script ""' -e 'tell application "Terminal" to activate'
-bindsym $mod+Shift+q kill
-
-# ── Focus ───────────────────────────────────────────────
-bindsym $mod+h focus left
-bindsym $mod+j focus down
-bindsym $mod+k focus up
-bindsym $mod+l focus right
-bindsym $mod+Left focus left
-bindsym $mod+Down focus down
-bindsym $mod+Up focus up
-bindsym $mod+Right focus right
-bindsym $mod+a focus parent
-bindsym $mod+Shift+a focus child
-bindsym $mod+space focus mode_toggle
-bindsym $mod+semicolon hints              # a letter on every window you can see: type it to jump there
-bindsym $mod+Shift+semicolon hints swap   # …or to swap the focused window with that one (any display)
-bindsym $mod+slash switcher               # search every window by app or title
-bindsym fn+tab switcher                   # …or fn (Globe) + Tab. "bindsym fn …" alone fires on a tap of fn
-
-# ── Move ────────────────────────────────────────────────
-bindsym $mod+Shift+h move left
-bindsym $mod+Shift+j move down
-bindsym $mod+Shift+k move up
-bindsym $mod+Shift+l move right
-bindsym $mod+Shift+Left move left
-bindsym $mod+Shift+Down move down
-bindsym $mod+Shift+Up move up
-bindsym $mod+Shift+Right move right
-
-# ── Layout ──────────────────────────────────────────────
-bindsym $mod+b split h
-bindsym $mod+v split v
-bindsym $mod+e layout toggle split
-bindsym $mod+s layout stacking
-bindsym $mod+w layout tabbed
-bindsym $mod+f fullscreen toggle
-# Full screen is macOS's own (menu bar hidden, edge to edge), from $mod+f, the green button, ⌃⌘F or an app's
+# Full screen is macOS's own (menu bar hidden, edge to edge), from leader f, the green button, ⌃⌘F or an app's
 # button: the window leaves the layout while it's full screen and goes back to its tile after.
 # "zoom toggle" fills the workspace but stays tiled (title-bar double-click, swipe up).
-# "native_fullscreen panespace" makes $mod+f, the green button and ⌃⌘F use zoom instead.
 native_fullscreen macos
-# Immersive (Omarchy-style): auto-hide the macOS menu bar so tiles and fullscreen use the whole display.
-# The Dock follows its own macOS setting. Toggle with $mod+Shift+f. "immersive yes" starts in it;
-# "immersive no" always starts with the menu bar shown; leave it unset to never change it at launch.
-bindsym $mod+Shift+f immersive toggle
-bindsym $mod+Shift+space floating toggle
-bindsym $mod+p pseudo toggle          # keep the window's own size, centered in its tile
-bindsym $mod+Shift+p pin toggle       # float it and keep it on screen on every workspace
-bindsym $mod+Shift+equal balance
-
-# ── Scratchpad ──────────────────────────────────────────
-bindsym $mod+Shift+minus move scratchpad
-bindsym $mod+minus scratchpad show
 
 # ── Workspaces ──────────────────────────────────────────
 bindsym $mod+1 workspace number 1
@@ -123,21 +72,48 @@ bindsym $mod+Shift+8 move container to workspace number 8
 bindsym $mod+Shift+9 move container to workspace number 9
 bindsym $mod+Shift+0 move container to workspace number 10
 
-bindsym $mod+Tab workspace back_and_forth
-bindsym $mod+bracketright workspace next_on_output
-bindsym $mod+bracketleft workspace prev_on_output
-bindsym $mod+Shift+period move workspace to output next
-bindsym $mod+Shift+comma swap workspace with output next   # the two displays trade workspaces
-
 # Pin workspaces to monitors (primary, secondary, 1, 2, or part of the display name):
 # workspace 9 output secondary primary
 
-# ── Session ─────────────────────────────────────────────
-bindsym $mod+Shift+c reload
-bindsym $mod+Shift+e exit
+# ── Leader: alt+space, then ONE key ─────────────────────
+bindsym $mod+space mode "leader"
+mode --oneshot "leader" {
+    bindsym space switcher                         # alt+space twice: search every window by app or title
+    bindsym j hints                                # a letter on every window: type it to jump there
+    bindsym Shift+j hints swap                     # …or to swap the focused window with it
+    bindsym Return exec osascript -e 'tell application "Terminal" to do script ""' -e 'tell application "Terminal" to activate'
+    bindsym q kill
+    bindsym w focus up
+    bindsym a focus left
+    bindsym s focus down
+    bindsym d focus right
+    bindsym Shift+w move up
+    bindsym Shift+a move left
+    bindsym Shift+s move down
+    bindsym Shift+d move right
+    bindsym e layout toggle split                  # side-by-side ↔ stacked
+    bindsym g layout toggle tabbed split
+    bindsym v focus mode_toggle                    # between the tiles and the floating windows
+    bindsym t floating toggle
+    bindsym z zoom toggle                          # fill the workspace, stay tiled
+    bindsym f fullscreen toggle
+    bindsym b balance                              # every tile the same size again
+    bindsym c move position center                 # center a floating window
+    bindsym p pseudo toggle                        # keep the window's own size, centered in its tile
+    bindsym Shift+p pin toggle                     # float it and keep it on screen on every workspace
+    bindsym minus scratchpad show
+    bindsym Shift+minus move scratchpad
+    bindsym Tab workspace back_and_forth           # the last workspace
+    bindsym i immersive toggle                     # hide the menu bar
+    bindsym x move workspace to output next
+    bindsym Shift+x swap workspace with output next   # the two displays trade workspaces
+    bindsym grave focus output next
+    bindsym r mode "resize"
+    bindsym Shift+r reload
+    bindsym Shift+e exit
+    bindsym Escape mode "default"
+}
 
-# ── Resize mode ─────────────────────────────────────────
-bindsym $mod+r mode "resize"
 mode "resize" {
     # Each key moves the window's border that way (left always moves it left, whichever side it is on).
     bindsym h resize left 50 px or 5 ppt
@@ -151,7 +127,6 @@ mode "resize" {
     bindsym b balance
     bindsym Return mode "default"
     bindsym Escape mode "default"
-    bindsym $mod+r mode "default"
 }
 
 # ── Rules ───────────────────────────────────────────────

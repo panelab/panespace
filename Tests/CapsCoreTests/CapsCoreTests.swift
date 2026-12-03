@@ -74,7 +74,18 @@ final class CapsConfigTests: XCTestCase {
     }
 
     func testCheatSheetGroupsPanespaceBindings() {
-        let z = Config.parse("set $mod caps\n" + DefaultConfig.text.replacingOccurrences(of: "set $mod ctrl+alt", with: ""))
+        let z = Config.parse("""
+            set $mod caps
+            bindsym $mod+Return exec osascript -e 'tell application "Terminal" to activate'
+            bindsym $mod+h focus left
+            bindsym $mod+j focus down
+            bindsym $mod+Left focus left
+            bindsym $mod+Down focus down
+            bindsym $mod+Shift+h move left
+            bindsym $mod+Shift+Left move left
+            bindsym $mod+Tab workspace back_and_forth
+            """ + (0...9).map { "\nbindsym $mod+\($0) workspace number \($0 == 0 ? 10 : $0)"
+                + "\nbindsym $mod+Shift+\($0) move container to workspace number \($0 == 0 ? 10 : $0)" }.joined())
         let panespace = z.modes["default"]!.map { ($0.key, $0.value) }
         let caps = CapsConfig.parse("bind z open Zen\napp \"Zen\" {\n bind h key cmd+[\n}")
         let s = CheatSheet.sections(config: caps, app: "Zen", bundleID: "", panespace: panespace)
