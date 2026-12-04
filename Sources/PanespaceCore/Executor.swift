@@ -103,7 +103,7 @@ extension Model {
             if let dst { moveNode(node, to: dst) }
 
         case .moveToOutput(let t):
-            guard let node, let m = resolveOutput(t), let dst = visible[m.id], dst !== ws else { break }
+            guard let node, let m = resolveOutput(t, from: monitor(ws.monitorID)), let dst = visible[m.id], dst !== ws else { break }
             moveNode(node, to: dst)
             switchTo(dst)
             if let w = node as? WindowNode { setFocus(w) }

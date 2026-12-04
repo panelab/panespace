@@ -149,8 +149,9 @@ public final class Model {
         return edge.min { d($0) < d($1) }
     }
 
-    func resolveOutput(_ t: OutputTarget) -> Monitor? {
-        let cur = focusedMonitor
+    /// `from`: the display the command is about (a criteria-matched window's), else the focused one.
+    func resolveOutput(_ t: OutputTarget, from: Monitor? = nil) -> Monitor? {
+        let cur = from ?? focusedMonitor
         switch t {
         case .direction(let d): return monitor(in: d, from: cur)
         case .next, .prev:

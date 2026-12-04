@@ -1250,6 +1250,15 @@ final class PerOutputWorkspaceTests: XCTestCase {
         XCTAssertEqual(m.windows[1]?.workspace?.monitorID, 2)
     }
 
+    func testMoveToOutputIsRelativeToTheMatchedWindow() {
+        m.addWindow(1, info: WindowInfo(app: "Mover"), floating: false,
+                    frame: CGRect(x: 10, y: 10, width: 100, height: 100), useMonitorOfFrame: true)
+        add(2, at: 1500)
+        m.osFocused(2)  // focus (the pointer) on display 2; the window to move is on display 1
+        m.run("[app=\"Mover\"] move container to output right")
+        XCTAssertEqual(m.windows[1]?.workspace?.monitorID, 2)
+    }
+
     func testNextPrevStayOnTheDisplay() {
         add(1, at: 10)
         m.osFocused(1)
