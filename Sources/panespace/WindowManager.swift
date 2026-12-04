@@ -949,15 +949,21 @@ final class WindowManager {
         let pressed = (w.isFloating ? w.floatingFrame : lastApplied[id] ?? w.rect)?.insetBy(dx: -10, dy: -10).contains(click.down) ?? false
         if clicking && click.dragged {
             if let live = liveResize, live != id { return }  // our own re-tiling of its neighbours
-            if !pressed { return }
-            if resized, !w.isFloating, let f = frame {
+            guard pressed, let f = frame else { return }
+            // Decided once per drag, from the geometry rather than the notification: macOS also sends "resized"
+            // when a window moves onto a display of another scale, and our own writes echo back mid-drag.
+            if dragged[id] == nil {
+                let base = (w.isFloating ? w.floatingFrame : nil) ?? seenFrame[id] ?? lastApplied[id] ?? w.rect
+                guard let isResize = dragKind(f, from: base, down: click.down) else { return }
+                dragged[id] = isResize
+            }
+            if dragged[id] == true, !w.isFloating {
                 liveResize = id
                 model.userResized(id, from: seenFrame[id] ?? lastApplied[id], to: f)
                 seenFrame[id] = f
                 liveApply()
                 clampLiveResize(id, f)
             }
-            dragged[id] = (dragged[id] ?? false) || resized
             border.hide()
             return
         }
@@ -1146,6 +1152,23 @@ final class WindowManager {
         }
     }
 
+    /// What the user's drag is doing to a window that went from `base` to `f`: true = resizing it by an edge or
+    /// corner (the press was on its border and an edge on each axis stayed put), false = moving it (it travels
+    /// with the pointer), nil = neither, e.g. a text or file drag while the window moved for another reason.
+    private func dragKind(_ f: CGRect, from base: CGRect, down: CGPoint) -> Bool? {
+        let sized = abs(f.width - base.width) > 1 || abs(f.height - base.height) > 1
+        let keptX = abs(f.minX - base.minX) <= 1 || abs(f.maxX - base.maxX) <= 1
+        let keptY = abs(f.minY - base.minY) <= 1 || abs(f.maxY - base.maxY) <= 1
+        let onBorder = base.insetBy(dx: -12, dy: -12).contains(down) && !base.insetBy(dx: 8, dy: 8).contains(down)
+        if sized, keptX, keptY, onBorder { return true }
+        guard let cursor = CGEvent(source: nil)?.location,
+              abs(f.minX - base.minX) > 1 || abs(f.minY - base.minY) > 1 else { return nil }
+        // The grab point stays under the pointer, give or take notification lag and macOS keeping the title bar
+        // below the menu bar.
+        let dx = (cursor.x - down.x) - (f.minX - base.minX), dy = (cursor.y - down.y) - (f.minY - base.minY)
+        return hypot(dx, dy) < 120 ? false : nil
+    }
+
     /// The drag began in the top strip (title bar / tab bar) of one of this app's tiled windows: a tab tear-off,
     /// not a text, link or file drag from the window's content.
     private func dragStartedInTabStrip(of pid: pid_t) -> Bool {
@@ -1164,17 +1187,21 @@ final class WindowManager {
         guard case .tiled(let r)? = model.placements()[id], f.width > r.width + 2 || f.height > r.height + 2 else {
             return dropPreview.show(nil)
         }
-        dropPreview.show(r)
+        dropPreview.show(r, radius: model.config.borderRadius)
     }
 
     /// A tiled window being dragged by its title bar, or a tab being torn off: show where it would land.
     private func windowDragged(to p: CGPoint) {
         guard tap.isMouseDown else { return dropPreview.show(nil) }
         if let id = dragged.first(where: { !$0.value && model.windows[$0.key]?.isFloating == false })?.key {
-            dropPreview.show(model.dropTarget(for: id, at: p)?.preview)
+            showDrop(model.dropTarget(for: id, at: p))
         } else {
-            dropPreview.show(tearOff == nil ? nil : model.dropTarget(for: nil, at: p)?.preview)
+            showDrop(tearOff == nil ? nil : model.dropTarget(for: nil, at: p))
         }
+    }
+
+    private func showDrop(_ d: DropTarget?) {
+        dropPreview.show(d?.preview, kind: d?.previewKind ?? .settle, radius: model.config.borderRadius)
     }
 
     private func mouseUp() {
@@ -1338,7 +1365,7 @@ final class WindowManager {
         guard d.resize else {
             let origin = CGPoint(x: f.minX + dx, y: f.minY + dy)
             axQueue.async { d.el.setPosition(origin) }
-            if !d.floating { dropPreview.show(model.dropTarget(for: d.id, at: p)?.preview) }
+            if !d.floating { showDrop(model.dropTarget(for: d.id, at: p)) }
             return
         }
         let (minW, minH): (CGFloat, CGFloat) = (120, 80)
