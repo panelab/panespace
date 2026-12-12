@@ -212,6 +212,10 @@ final class WindowManager {
     /// The keyboard is on a window Panespace doesn't manage (picture-in-picture, an overlay, the desktop), so
     /// `lastFocused` no longer says where it is. The next command focuses the model's window again.
     private var focusOutside = false
+    /// The pointer came onto this display while a window Panespace doesn't manage (an app's popup, a prompt, a
+    /// panel) was over its tiles: nothing is focused or raised there until the user picks a window, so the popup
+    /// stays in front and keeps the keyboard.
+    private var yielded: MonitorID?
     private var modDrag: ModDrag?
     /// Bumped on every mod-drag begin and end, so a hit test that lands after its drag ended is dropped.
     private var modDragGeneration = 0
@@ -681,6 +685,7 @@ final class WindowManager {
         let targetBefore = (model.focusedWindow?.id, model.focusedWorkspace.name)
         userAsked = true
         defer { userAsked = false }
+        yielded = nil
         if focusOutside, !fullscreenBefore {
             // e.g. a click on a PiP window, then alt+N for the workspace already shown: bring the keyboard back.
             focusOutside = false
@@ -1108,6 +1113,8 @@ final class WindowManager {
            Date().timeIntervalSince(workspaceSwitchedAt) < 1,
            tap.lastAppSwitch < workspaceSwitchedAt, tap.click.upAt < workspaceSwitchedAt {
             if debug { log("focus: \(w.info.app) on another display right after a workspace switch; staying") }
+            // Nothing was focused on this display (a popup there has the keyboard): nothing to take back.
+            if yielded == model.focusedMonitor.id { return }
             return keepFocus()
         }
         // Focus jumped to a window on a workspace that isn't shown. Right after a window closed, minimized or
@@ -1130,6 +1137,7 @@ final class WindowManager {
                 return
             }
         }
+        yielded = nil
         lastFocused = id
         lastFocusedOn = w.workspace?.monitorID
         if id != model.focusedWindow?.id {
@@ -1143,6 +1151,7 @@ final class WindowManager {
     private func keepFocus() {
         if debug { log("focus: ignoring macOS's stand-in focus on another workspace") }
         if inFullscreenSpace { return }  // the full-screen window has the keyboard; leave it there
+        yielded = nil
         if model.focusedWindow == nil {
             lastFocused = nil
             focusHolder.take(model.focusedMonitor.id)
@@ -1255,25 +1264,79 @@ final class WindowManager {
         // Per-display workspaces: the display under the pointer is the focused one, empty or not.
         if model.pointerEntered(p) {
             workspaceSwitchedAt = Date()
+            yielded = nil
+            // Focusing this display's window raises it. Over it there may be the very thing the user came for: a
+            // dialog (it takes the focus instead) or a popup Panespace doesn't manage (nothing is focused, so it
+            // stays in front with the keyboard).
+            let m = model.focusedMonitor
+            switch windowAbove(model.focusedWindow, on: m, in: screenList(), panels: true) {
+            case .float(let id):
+                if debug { log("focus: pointer on display \(m.id); floating \(id) is over its tiles and takes the focus") }
+                model.osFocused(id)
+            case .unmanaged:
+                if debug { log("focus: pointer on display \(m.id); an unmanaged window is over its tiles, leaving focus alone") }
+                yielded = m.id
+                focusOutside = true
+            case nil: break
+            }
             apply(warp: false)
             return
         }
         guard model.config.focusFollowsMouse else { return }
         guard let w = model.window(at: p), w.id != model.focusedWindow?.id else { return }
+        let list = screenList()
         // Something not tiled may be on top of that tile (a webcam overlay, a recorder's HUD, a picture-in-
         // picture, a floating panel): the pointer is on that, not on the tile, so leave focus where it is.
-        guard topWindow(at: p) == w.id else { return }
+        guard topWindow(at: p, in: list) == w.id else { return }
         // Only between tiles: focusing raises the window, so hovering in and out of a floating window would
         // flip it above and below the tile under it. Floating windows take focus on click.
         if w.isFloating || model.focusedWindow?.isFloating == true { return }
+        // Same for a dialog or popup lying across this tile with the pointer beside it: raised, the tile would
+        // cover it.
+        if let m = model.monitor(containing: p), windowAbove(w, on: m, in: list, panels: false) != nil { return }
+        yielded = nil
         model.osFocused(w.id)
         apply(warp: false)
     }
 
+    /// Every window on screen, front to back. One local call to the window server; no app is asked.
+    private func screenList() -> [[String: Any]] {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    }
+
+    private enum Above { case float(WindowID), unmanaged }
+
+    /// The front-most window that focusing `target` (nil: the empty workspace on `m`) would cover: in front of it,
+    /// overlapping it, and not a tile. Either a window Panespace floats, or one it doesn't manage (an app's popup,
+    /// a system prompt). `panels`: also an above-everything panel of the active app anywhere on `m`, which
+    /// can't be covered but closes when its app stops being the active one.
+    private func windowAbove(_ target: WindowNode?, on m: Monitor, in list: [[String: Any]], panels: Bool) -> Above? {
+        let me = getpid()
+        let front = panels ? NSWorkspace.shared.frontmostApplication?.processIdentifier : nil
+        let area = target.map { $0.isFloating ? ($0.floatingFrame ?? $0.rect) : (lastApplied[$0.id] ?? $0.rect) } ?? m.frame
+        for info in list {  // front to back
+            guard let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value else { continue }
+            if id == target?.id { return nil }
+            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0.01,
+                  let b = info[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: b) else { continue }
+            let layer = info[kCGWindowLayer as String] as? Int ?? 0
+            // Slivers don't count: a window parked in a corner, a neighbour's shadow, a status item.
+            let i = r.intersection(layer == 0 ? area : m.frame)
+            guard !i.isNull, i.width >= 48, i.height >= 48 else { continue }
+            if layer != 0 {
+                if pid == front, !coversDisplay(r) { return .unmanaged }
+                continue
+            }
+            guard let w = model.windows[id] else { return .unmanaged }
+            if w.isFloating, let ws = w.workspace, ws.monitorID == m.id, model.isVisible(ws) { return .float(id) }
+        }
+        return nil
+    }
+
     /// The front-most window under `p` that the user can see, other than Panespace's own (borders, previews).
-    private func topWindow(at p: CGPoint) -> WindowID? {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] else { return nil }
+    private func topWindow(at p: CGPoint, in list: [[String: Any]]) -> WindowID? {
         let me = getpid()
         for info in list {  // front to back
             guard (info[kCGWindowOwnerPID as String] as? pid_t) != me,
@@ -1981,7 +2044,10 @@ final class WindowManager {
         let mates = model.focusedWindow.map { model.tabMates($0.id).compactMap { elements[$0] } } ?? []
         // In a full-screen Space (a video, a game), focusing a desktop window would make macOS leave it: leave focus
         // to macOS there; it reports the right window when the user comes back. Only looked up when it matters.
-        if let f = model.focusedWindow {
+        if yielded != model.focusedMonitor.id { yielded = nil }
+        if yielded != nil {
+            // A popup over this display's tiles has the keyboard: focusing a tile would cover it or close it.
+        } else if let f = model.focusedWindow {
             let on = model.focusedMonitor.id
             if f.id != lastFocused || on != lastFocusedOn, let el = elements[f.id], let pid = pids[f.id],
                userAsked || !inFullscreenSpaceNow {
