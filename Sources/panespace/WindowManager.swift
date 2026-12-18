@@ -37,50 +37,6 @@ final class Counter {
     func increment() -> Int { lock.withLock { v += 1; return v } }
 }
 
-/// One AXObserver per app process. Created off the main thread (talking to a launching app can block);
-/// its callbacks are delivered on the main run loop.
-final class AppTracker {
-    let app: NSRunningApplication
-    let pid: pid_t
-    let element: AXUIElement
-    private let observer: AXObserver
-    private let lock = NSLock()
-    private var watched = Set<CGWindowID>()
-
-    init?(_ app: NSRunningApplication, refcon: UnsafeMutableRawPointer) {
-        self.app = app
-        pid = app.processIdentifier
-        element = .app(pid)
-        var obs: AXObserver?
-        guard AXObserverCreate(pid, axCallback, &obs) == .success, let obs else { return nil }
-        observer = obs
-        var ok = false
-        for n in [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification,
-                  kAXApplicationHiddenNotification, kAXApplicationShownNotification] {
-            ok = AXObserverAddNotification(obs, element, n as CFString, refcon) == .success || ok
-        }
-        guard ok else { return nil }  // app not ready for AX yet; retried on the next sync
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(obs), .defaultMode)
-    }
-
-    func watch(_ w: AXUIElement, id: CGWindowID, refcon: UnsafeMutableRawPointer) {
-        guard lock.withLock({ watched.insert(id).inserted }) else { return }
-        for n in [kAXUIElementDestroyedNotification, kAXWindowMovedNotification, kAXWindowResizedNotification,
-                  kAXWindowMiniaturizedNotification, kAXTitleChangedNotification] {
-            AXObserverAddNotification(observer, w, n as CFString, refcon)
-        }
-    }
-
-    func unwatch(_ id: CGWindowID) { lock.withLock { _ = watched.remove(id) } }
-
-    deinit { CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode) }
-}
-
-private func axCallback(_: AXObserver, _ element: AXUIElement, _ notification: CFString, _ refcon: UnsafeMutableRawPointer?) {
-    guard let refcon else { return }
-    Unmanaged<WindowManager>.fromOpaque(refcon).takeUnretainedValue().handleAX(element, notification as String)
-}
-
 /// Threading model:
 /// - main thread: the model and all bookkeeping. Never waits on another app.
 /// - `axQueue` (serial): every frame write and focus change, in command order.
@@ -125,7 +81,7 @@ final class WindowManager {
     private var rulesRun: [WindowID: Set<Int>] = [:]
     /// Windows that left the layout for a while (minimized, app hidden, briefly unlisted): where they lived,
     /// so they come back to the same workspace instead of the focused one.
-    private var parked: [WindowID: (workspace: String, floating: Bool, frame: CGRect?, spot: (neighbor: WindowID, before: Bool)?, until: Date)] = [:]
+    private var parked: [WindowID: (pid: pid_t, workspace: String, floating: Bool, frame: CGRect?, spot: (neighbor: WindowID, before: Bool)?, until: Date)] = [:]
     /// Minimized windows and windows of hidden apps: out of the layout, but still listed in the switcher so they
     /// can be brought back. Picking one restores it (`focusWhenBack`) to where it was.
     private var away: [WindowID: (info: WindowInfo, el: AXUIElement, pid: pid_t, workspace: String, since: Date)] = [:]
@@ -267,49 +223,15 @@ final class WindowManager {
 
     // MARK: Stall watchdog
 
-    /// What the main thread last started (a command, a layout, an Accessibility notification), for the watchdog.
-    private let doingLock = NSLock()
-    private var _doing = "idle"
-    private func doing(_ s: @autoclosure () -> String) { let v = s(); doingLock.withLock { _doing = v } }
-    private var watchdog: DispatchSourceTimer?
-
-    /// Keys, focus and layout all wait on the main thread: when it doesn't answer for 250 ms, record how long and
-    /// what it was doing (`panespace stats`, and the log past a second), so a freeze is found rather than guessed at.
-    private func startWatchdog() {
-        let q = DispatchQueue(label: "panespace.watchdog", qos: .utility)
-        let lock = NSLock()
-        var sent: Double?
-        var doingThen: String?
-        let t = DispatchSource.makeTimerSource(queue: q)
-        t.schedule(deadline: .now() + 1, repeating: .milliseconds(250), leeway: .milliseconds(50))
-        t.setEventHandler { [weak self] in
-            guard let self else { return }
-            let now = CACurrentMediaTime()
-            let pending: Double? = lock.withLock { sent }
-            if let since = pending {
-                if now - since > 0.25, lock.withLock({ doingThen == nil }) {
-                    let d = self.doingLock.withLock { self._doing }
-                    lock.withLock { doingThen = d }
-                }
-                return
-            }
-            lock.withLock { sent = now }
-            DispatchQueue.main.async {
-                let (since, d) = lock.withLock { () -> (Double?, String?) in
-                    defer { sent = nil; doingThen = nil }
-                    return (sent, doingThen)
-                }
-                guard let since else { return }
-                let ms = (CACurrentMediaTime() - since) * 1000
-                guard ms > 250 else { return }
-                let what = d ?? "?"
-                self.stats.stall(ms, doing: what)
-                if ms > 1000 { log(String(format: "main thread stalled %.0f ms during %@", ms, what)) }
-            }
-        }
-        t.resume()
-        watchdog = t
+    /// Keys, focus and layout all wait on the main thread. A busy period over 250 ms is recorded with what it was
+    /// doing and the main thread's stack (`panespace stats`, and the log), so a freeze is found rather than guessed at.
+    private lazy var watchdog = StallWatchdog { [weak self] ms, what, stack in
+        self?.stats.stall(ms, doing: what, stack: stack)
+        log(String(format: "main thread busy %.0f ms during %@", ms, what) + (stack.isEmpty ? "" : "\n  " + stack.prefix(24).joined(separator: "\n  ")))
     }
+    private func doing(_ s: @autoclosure () -> String) { watchdog.doing(s()) }
+
+    private func startWatchdog() { watchdog.start() }
 
     private func timed<T>(_ label: @autoclosure () -> String, _ body: () -> T) -> T {
         guard debug else { return body() }
@@ -338,6 +260,10 @@ final class WindowManager {
         }
         if !tap.start() { log("could not create the event tap; hotkeys are disabled") }
         startWatchdog()
+        switcher.note = { [weak self] in
+            self?.doing($0)
+            self?.interactiveAt = Date()
+        }
         applyBindings()
         if !IPC.serve({ [unowned self] in handleIPC($0, $1) }, offMain: { type, _ in type == "get_windows" ? allWindowsJSON() : nil }) {
             log("could not open \(IPC.socketPath)")
@@ -349,21 +275,36 @@ final class WindowManager {
         }
         nc.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [unowned self] n in
             guard let p = pid(n) else { return }
+            backgroundOnly[p] = nil
+            trackerBackoff[p] = nil
             requestSync(.apps([p]))
             // Apps often answer AX only a moment after launch: look again soon, then a few more times.
-            for d in [0.15, 0.4, 0.8, 1.5, 3] { DispatchQueue.main.asyncAfter(deadline: .now() + d) { self.requestSync(.apps([p])) } }
+            for d in [0.15, 0.4, 0.8, 1.5, 3] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + d) {
+                    if self.trackers[p] == nil || !self.pids.values.contains(p) {
+                        // A launching app: these few looks are worth the wait, and it may still turn regular.
+                        self.trackerBackoff[p] = nil
+                        self.backgroundOnly[p] = nil
+                        self.requestSync(.apps([p]))
+                    }
+                }
+            }
         }
         nc.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [unowned self] n in
             guard let p = pid(n) else { return }
             windowLostAt = Date()
             trackers[p] = nil
+            backgroundOnly[p] = nil
+            trackerBackoff[p] = nil
             requestSync(.apps([p]))
         }
         nc.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [unowned self] n in
+            // An accessory app that came forward may have turned into a regular one with a window.
+            if let p = pid(n) { backgroundOnly[p] = nil; trackerBackoff[p] = nil }
             refreshOSFocus()
             // A prompt that just came up: look right away rather than at the next 2-second tick.
             if let name = (n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.localizedName,
-               Self.systemPrompts.contains(name) {
+               WindowWatcher.systemPrompts.contains(name) {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { self.watchWindowServer() }
             }
             if let p = pid(n) { requestSync(.apps([p])) }  // also catches windows that never announced themselves
@@ -391,13 +332,25 @@ final class WindowManager {
         // safety net for ghosts; in between, a cheap look at the window server's list (no app involved) spots
         // windows that appeared or vanished without telling us, and only their apps get scanned.
         let sweep = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [unowned self] _ in
-            requestSync(.all)
-            pruneStale()
+            // After a quiet interval the server watcher still catches opens/closes.
+            if self.needsSweep || self.idleSweeps >= 2 {
+                self.idleSweeps = 0
+                self.needsSweep = false
+                // Not in the middle of typing: see `interactive`.
+                let wait = self.interactive ? 1.5 : 0
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { self.requestSync(.all) }
+            } else { self.idleSweeps += 1 }
             stats.sampleCPU()
         }
         sweep.tolerance = 5
         let tick = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [unowned self] _ in
-            watchWindowServer()
+            doing("2 s tick")
+            if interactive && skippedPolls < 2 {
+                skippedPolls += 1
+            } else {
+                skippedPolls = 0
+                watchWindowServer()
+            }
             let s = IsSecureEventInputEnabled()
             if s != secureInput { secureInput = s; updateStatus() }
             saveSession()  // only writes when something moved; survives crashes and kills
@@ -458,10 +411,14 @@ final class WindowManager {
         hiddenByUs.removeAll()
     }
 
+    private var idleSweeps = 0
+    private var needsSweep = true
+    private var retryingApps = Set<pid_t>()
+
     /// Drops bookkeeping for windows that are no longer managed. `forget` clears all of it when a window goes;
     /// this catches anything a path missed, so a long-running daemon can't slowly collect stale entries
     /// (or act on a stale one if macOS reuses the window ID).
-    private func pruneStale() {
+    private func pruneStale(_ server: Set<WindowID>) {
         let live = Set(model.windows.keys)
         let before = elements.count + lastApplied.count + seenFrame.count + settling.count + rulesRun.count
         func keep<V>(_ d: inout [WindowID: V]) { d = d.filter { live.contains($0.key) } }
@@ -472,7 +429,6 @@ final class WindowManager {
         unsure.formIntersection(live)
         animating.formIntersection(live)
         liveFrames.keep(live)
-        let server = Set(windowServerSnapshot().keys)
         if !server.isEmpty {
             fullscreenSkipped.formIntersection(server)
             nativeFullscreen.formIntersection(server)
@@ -487,53 +443,24 @@ final class WindowManager {
         }
     }
 
-    /// On-screen normal windows → their app, as of the last look.
-    private var serverWindows: [CGWindowID: pid_t] = [:]
-
-    /// Diffs the window server's on-screen list (one local call, no app is asked) and scans just the apps
-    /// whose windows came or went. Catches windows that never announce themselves, and tab switches.
-    private func watchWindowServer() {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[String: Any]] else { return }
-        let me = getpid()
-        var now: [CGWindowID: pid_t] = [:]
-        now.reserveCapacity(serverWindows.count)
-        var above: [CGRect] = []  // normal windows in front of the one being looked at
-        var buried = Set<pid_t>()
-        promptRaises = promptRaises.filter { now0 in list.contains { ($0[kCGWindowNumber as String] as? Int).map(CGWindowID.init) == now0.key } }
-        for d in list where d[kCGWindowLayer as String] as? Int == 0 {
-            guard let n = d[kCGWindowNumber as String] as? Int, let p = d[kCGWindowOwnerPID as String] as? Int,
-                  pid_t(p) != me else { continue }
-            now[CGWindowID(n)] = pid_t(p)
-            let r = (d[kCGWindowBounds as String] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .null
-            if let owner = d[kCGWindowOwnerName as String] as? String, Self.systemPrompts.contains(owner),
-               above.contains(where: { $0.intersects(r) }), promptRaises[CGWindowID(n), default: 0] < 3 {
-                // A few times at most: if the user keeps working over it, stop pulling focus away from them.
-                promptRaises[CGWindowID(n), default: 0] += 1
-                buried.insert(pid_t(p))
-            }
-            above.append(r)
-        }
-        // A macOS prompt (Accessibility, keychain, password, "downloaded from the internet") comes from a
-        // background process Panespace doesn't tile, on the same layer as apps: a tile raised after it covers it,
-        // and the user can't answer it. Bring it back in front.
-        for p in buried { bringPromptForward(p) }
-        guard now != serverWindows else { return }
-        var changed = Set<pid_t>()
-        for (id, p) in now where serverWindows[id] == nil { changed.insert(p) }
-        for (id, p) in serverWindows where now[id] == nil { changed.insert(p) }
-        serverWindows = now
-        if !changed.isEmpty { requestSync(.apps(changed)) }
-    }
-
-    /// Background processes whose windows are system prompts the user must answer.
-    static let systemPrompts: Set<String> = [
-        "universalAccessAuthWarn", "UserNotificationCenter", "SecurityAgent", "CoreServicesUIAgent", "coreautha",
-        "CoreLocationAgent", "AuthenticationServicesAgent", "tccd",
-    ]
-
-    private var promptRaises: [CGWindowID: Int] = [:]
+    private let watcher = WindowWatcher()
     private static let promptQueue = DispatchQueue(label: "panespace.prompts", qos: .userInitiated)
+
+    /// A window-list query holds this process's WindowServer connection until the server answers, and the main
+    /// thread needs the same connection to put its next frame on screen: while the server was busy, a poll made
+    /// the switcher or a layout wait 250–500 ms. Safety-net polls skip the moments the user is typing.
+    /// At most two polls in a row are skipped: a window that appears while the user keeps typing still shows up.
+    private var interactiveAt = Date.distantPast
+    private var skippedPolls = 0
+    private var interactive: Bool { switcher.isOpen || Date().timeIntervalSince(interactiveAt) < 0.6 }
+
+    private func watchWindowServer() {
+        watcher.poll { [weak self] changed, buried in
+            guard let self else { return }
+            for pid in buried { self.bringPromptForward(pid) }
+            if !changed.isEmpty { self.requestSync(.apps(changed)) }
+        }
+    }
 
     private func bringPromptForward(_ pid: pid_t) {
         if debug { log("prompt: \(pid) is under other windows; bringing it forward") }
@@ -675,6 +602,7 @@ final class WindowManager {
     @discardableResult
     func runCommand(_ text: String, keyAt: Double? = nil) -> CommandResult {
         doing("command '\(text)'")
+        if keyAt != nil { interactiveAt = Date() }  // a key, not a script or the menu
         stats.command()
         if startup { commandedDuringStartup = true }
         commandAt = keyAt ?? CACurrentMediaTime()
@@ -694,7 +622,7 @@ final class WindowManager {
             focusHolder.release()
         }
         // `[criteria] focus` on a window that's minimized (or its app hidden): bring it back.
-        if let parsed = try? CommandParser.parse(text), parsed.count == 1, parsed[0].command == .focusTarget,
+        if text.contains("["), let parsed = try? CommandParser.parse(text), parsed.count == 1, parsed[0].command == .focusTarget,
            let c = parsed[0].criteria, let crit = try? Criteria.parse(c),
            !model.windows.values.contains(where: crit.matches),
            let (id, a) = away.first(where: { crit.matches(WindowNode(id: $0.key, info: $0.value.info)) }) {
@@ -759,25 +687,35 @@ final class WindowManager {
         }
     }
 
-    /// The window switcher, on the focused monitor. Picking a window goes to its workspace and focuses it;
-    /// dismissing it gives the keyboard back to the window that had it.
-    private func openSwitcher() {
+    private var switcherScreen: NSScreen? {
         let m = model.focusedMonitor
-        let screen = NSScreen.screens.first {
+        return NSScreen.screens.first {
             ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == m.id
         } ?? NSScreen.main ?? NSScreen.screens.first
-        guard let screen else { return }  // no display at all (mid-wake)
+    }
+
+    private func switcherRows() -> [SwitcherEntry] {
         let aside = away.sorted { $0.key < $1.key }.map { id, a in
             SwitcherEntry(id: id, app: a.info.app, bundleID: a.info.bundleID, pid: a.pid, title: a.info.title,
-                          workspace: a.workspace, isFloating: false, isAway: true)
+                          workspace: model.workspace(named: a.workspace).map(model.label) ?? a.workspace, isFloating: false, isAway: true)
         }
         let fullscreen = fullscreenAway.sorted { $0.key < $1.key }.map { id, f in
             SwitcherEntry(id: id, app: f.info.app, bundleID: f.info.bundleID, pid: f.pid, title: f.info.title,
                           workspace: nil, isFloating: false, isAway: true, isFullScreen: true)
         }
+        return fullscreen + model.switcherEntries() + aside
+    }
+
+    /// The window switcher, on the focused monitor. Picking a window goes to its workspace and focuses it;
+    /// dismissing it gives the keyboard back to the window that had it.
+    private func openSwitcher() {
+        guard let screen = switcherScreen else { return }
+        let began = CACurrentMediaTime()
+        let wasOpen = switcher.isOpen
+        defer { if !wasOpen { stats.record("switcher", since: began) } }
         let frontPid = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let fromFullscreen = inFullscreenSpaceNow
-        switcher.show(fullscreen + model.switcherEntries() + aside, on: screen.visibleFrame) { [weak self] id in
+        switcher.show(switcherRows(), on: screen.visibleFrame) { [weak self] id in
             guard let self else { return }
             if id == nil, fromFullscreen, let pid = frontPid, pid != getpid() {
                 // Opened over a full-screen video and dismissed: give the keyboard back to it, don't leave its Space.
@@ -841,6 +779,7 @@ final class WindowManager {
     }
 
     func handleIPC(_ type: String, _ payload: String) -> String {
+        doing("IPC \(type)")
         switch type {
         case "run_command", "command":
             let r = runCommand(payload)
@@ -856,7 +795,7 @@ final class WindowManager {
         case "get_version": return IPC.json(["version": panespaceVersion])
         case "get_stats":
             return IPC.json(stats.json(windows: model.windows.count, workspaces: model.workspaces.count,
-                                       displays: model.monitors.count))
+                                       displays: model.monitors.count, raw: payload == "raw"))
         default: return IPC.json(["success": false, "error": "unknown message type '\(type)'"])
         }
     }
@@ -876,8 +815,7 @@ final class WindowManager {
             let resized = n == kAXWindowResizedNotification
             eventQueue.async { [weak self] in
                 guard let id = el.windowID else { return }
-                let frame = el.frame
-                let fullScreen = el.isFullScreen
+                let (frame, fullScreen) = el.movementState
                 DispatchQueue.main.async { self?.windowMoved(id, pid: pid, frame: frame, resized: resized, fullScreen: fullScreen) }
             }
         case kAXTitleChangedNotification:
@@ -885,7 +823,7 @@ final class WindowManager {
                 guard let id = el.windowID else { return }
                 let title = el.title
                 DispatchQueue.main.async {
-                    guard let self, var info = self.model.windows[id]?.info, info.title != title else { return }
+                    guard let self, self.pids[id] == pid, var info = self.model.windows[id]?.info, info.title != title else { return }
                     info.title = title
                     self.model.updateInfo(id, info)
                     self.runRules(id)
@@ -931,7 +869,7 @@ final class WindowManager {
     }
 
     private func windowMoved(_ id: WindowID, pid: pid_t, frame: CGRect?, resized: Bool, fullScreen: Bool) {
-        guard let w = model.windows[id], modDrag == nil else { return }
+        guard pids[id] == pid, let w = model.windows[id], modDrag == nil else { return }
         // Going into macOS full screen (a video, a music player, a game): never fight the transition. A scan of
         // its app sets the window aside like a minimized one; it comes back to its tile when it leaves.
         if fullScreen {
@@ -1355,6 +1293,7 @@ final class WindowManager {
 
     /// Displays report several changes while one is plugged in or wakes: act once they've settled.
     private func screensChanged() {
+        doing("display change")
         screensWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.screensSettled() }
         screensWork = work
@@ -1362,7 +1301,9 @@ final class WindowManager {
     }
 
     private func screensSettled() {
-        model.setMonitors(Screens.read())
+        guard !NSScreen.screens.isEmpty else { return }
+        let displays = Screens.read()
+        model.setMonitors(displays)
         Vsync.shared.displaysChanged()
         lastApplied.removeAll()
         appliedSize.removeAll()
@@ -1523,34 +1464,6 @@ final class WindowManager {
         }
     }
 
-    private struct SyncResult {
-        var seen: [WindowID: Seen] = [:]
-        var minimized = Set<WindowID>()
-        /// In macOS full screen (on their own Space).
-        var fullscreen = Set<WindowID>()
-        /// Minimized windows not seen before (minimized before Panespace started): listed in the switcher.
-        var minimizedNew: [WindowID: (el: AXUIElement, info: WindowInfo)] = [:]
-        var hiddenPids = Set<pid_t>()
-        var failedPids = Set<pid_t>()  // app didn't answer: keep its windows as they are
-        /// Apps that answered with no windows at all.
-        var emptyPids = Set<pid_t>()
-        var goneApps = Set<pid_t>()
-        var server: [WindowID: Bool]?  // window → on screen; nil when the window server didn't answer
-        var newTrackers: [pid_t: AppTracker] = [:]
-        /// Background native tab → the selected tab of its group, shown in its place.
-        var tabs: [WindowID: WindowID] = [:]
-        /// New windows listed but not on screen yet → their app.
-        var offscreen: [WindowID: pid_t] = [:]
-    }
-
-    private struct Seen {
-        let el: AXUIElement
-        let pid: pid_t
-        let info: WindowInfo?  // nil for windows the model already knew when the scan started
-        let kind: WindowKind
-        var frame: CGRect? = nil  // new windows only, read here so the main thread never asks the app
-    }
-
     func scheduleApply() {
         guard !applyQueued else { return }
         applyQueued = true
@@ -1561,9 +1474,21 @@ final class WindowManager {
         }
     }
 
+    private var syncQueued = false
+    /// Apps a scan found to be background-only (or quitting), and when: left out of scans for a while.
+    private var backgroundOnly: [pid_t: Date] = [:]
+    /// Apps whose observer couldn't be set up: asked again after 0.5, 1, 2… up to 30 s, or when they launch,
+    /// come forward or quit.
+    private var trackerBackoff: [pid_t: (failures: Int, until: Date)] = [:]
     private func requestSync(_ scope: SyncScope) {
         syncScope = scope.union(syncScope)
-        startSync()
+        // Coalesce notifications from the same run-loop turn without adding a timer.
+        guard !syncInFlight, !syncQueued else { return }
+        syncQueued = true
+        DispatchQueue.main.async { [weak self] in
+            self?.syncQueued = false
+            self?.startSync()
+        }
     }
 
     /// Enumerates windows of the apps in scope off the main thread (one thread per app), then diffs on main.
@@ -1572,121 +1497,62 @@ final class WindowManager {
         syncScope = nil
         syncInFlight = true
         let me = getpid()
+        // `activationPolicy` and `isTerminated` can each wait on LaunchServices: the scan reads them off the main
+        // thread. Here only apps a recent scan found to be background-only, with no tracker and no windows here,
+        // are left out. Being on that list never makes an app count as gone: only the scan's own reading does.
+        let now = Date()
+        let known = Set(pids.values).union(trackers.keys)
         let regular = { (a: NSRunningApplication) in
-            a.activationPolicy == .regular && a.processIdentifier != me && !a.isTerminated
+            let p = a.processIdentifier
+            return p != me && (known.contains(p) || self.backgroundOnly[p].map { now.timeIntervalSince($0) > 60 } ?? true)
         }
         let candidates: [NSRunningApplication]
         var goneApps = Set<pid_t>()
         switch scope {
         case .all:
-            candidates = NSWorkspace.shared.runningApplications.filter(regular)
-            let live = Set(candidates.map(\.processIdentifier))
+            let running = NSWorkspace.shared.runningApplications
+            candidates = running.filter(regular)
+            let live = Set(running.map(\.processIdentifier))
             for pid in Set(trackers.keys).union(pids.values) where !live.contains(pid) {
                 trackers[pid] = nil
                 goneApps.insert(pid)
             }
         case .apps(let set):
-            candidates = set.compactMap { NSRunningApplication(processIdentifier: $0) }.filter(regular)
-            for pid in set where !candidates.contains(where: { $0.processIdentifier == pid }) {
+            let running = set.compactMap { NSRunningApplication(processIdentifier: $0) }
+            candidates = running.filter(regular)
+            for pid in set where !running.contains(where: { $0.processIdentifier == pid }) {
                 trackers[pid] = nil
                 goneApps.insert(pid)
             }
         }
+        // Activation notifications include our own panel and background utilities.
+        // There is no reason to query WindowServer when none could own a managed window.
+        if case .apps = scope, candidates.isEmpty,
+           !pids.values.contains(where: goneApps.contains),
+           !away.values.contains(where: { goneApps.contains($0.pid) }),
+           !fullscreenAway.values.contains(where: { goneApps.contains($0.pid) }) {
+            syncInFlight = false
+            return
+        }
         let existing = trackers
-        let known = model.windows.mapValues(\.isFloating)
-        let knownAway = Set(away.keys)
+        let managed = model.windows.mapValues(\.isFloating)
+        var owners = pids
+        for (id, entry) in parked { owners[id] = entry.pid }
+        for (id, entry) in away { owners[id] = entry.pid }
+        for (id, entry) in fullscreenAway { owners[id] = entry.pid }
+        let previousOwners = owners
+        let previousAway = Set(away.keys)
+        let fullscreenIDs = nativeFullscreen
         // In a full-screen Space (or sliding to one) every desktop window is off screen: that says nothing.
         let offscreenMeansHidden = !spaces.activeIsFullscreen && Date() >= spaceSettleUntil
-        let refcon = refcon
+        let backingOff = Set(trackerBackoff.filter { $0.value.until > now }.keys)
+        let scan = WindowScan(candidates: candidates, existing: existing, backingOff: backingOff, goneApps: goneApps, managed: managed,
+                              elements: elements.filter { managed[$0.key] != nil },
+                              previousOwners: previousOwners, previousAway: previousAway, fullscreenIDs: fullscreenIDs,
+                              offscreenMeansHidden: offscreenMeansHidden, refcon: refcon, metrics: stats)
         let started = DispatchTime.now().uptimeNanoseconds
         syncQueue.async { [weak self] in
-            // An empty snapshot means the window server isn't answering (e.g. after wake); don't drop everything.
-            let server = windowServerSnapshot()
-            let lock = NSLock()
-            var result = SyncResult()
-            result.goneApps = goneApps
-            result.server = server.isEmpty ? nil : server.mapValues(\.onscreen)
-            DispatchQueue.concurrentPerform(iterations: candidates.count) { i in
-                let app = candidates[i]
-                let pid = app.processIdentifier
-                if app.isHidden {
-                    lock.withLock { _ = result.hiddenPids.insert(pid) }
-                    return
-                }
-                guard let t = existing[pid] ?? AppTracker(app, refcon: refcon),
-                      let windows = t.element.windowsIfAvailable else {
-                    lock.withLock { _ = result.failedPids.insert(pid) }
-                    return
-                }
-                if windows.isEmpty { lock.withLock { _ = result.emptyPids.insert(pid) } }
-                let name = app.localizedName ?? ""
-                let bundle = app.bundleIdentifier ?? ""
-                var local: [WindowID: Seen] = [:]
-                var localMinimized: [WindowID] = []
-                var localFullscreen: [WindowID] = []
-                var localMinimizedNew: [WindowID: (el: AXUIElement, info: WindowInfo)] = [:]
-                var listed: [(el: AXUIElement, id: WindowID)] = []
-                for w in windows {
-                    guard let id = w.windowID, server.isEmpty || server[id] != nil else { continue }
-                    // Some apps restore their windows (after a reboot, say) still flagged minimized while plainly on
-                    // screen: the window server has the last word, or they'd sit untiled over everything.
-                    // Only for windows not yet in the layout: one being minimized is still on screen for the length
-                    // of the animation, and must leave the layout right away.
-                    let minimized = w.isMinimized && (known[id] != nil || server[id]?.onscreen != true)
-                    if !minimized, w.isFullScreen {  // on its own Space, outside the layout
-                        localFullscreen.append(id)
-                        continue
-                    }
-                    if minimized {
-                        localMinimized.append(id)
-                        if known[id] == nil, !knownAway.contains(id) {
-                            localMinimizedNew[id] = (w, WindowInfo(app: name, bundleID: bundle, title: w.title, pid: pid))
-                        }
-                        continue
-                    }
-                    listed.append((w, id))
-                }
-                // Native tabs (Finder, Terminal, Ghostty...): every tab is its own window, all sharing one
-                // frame, and only the selected one is on screen. The others aren't windows to tile.
-                var localTabs: [WindowID: WindowID] = [:]
-                var localOffscreen: [WindowID] = []
-                let offscreen = server.isEmpty ? [] : listed.filter { server[$0.id]?.onscreen == false }
-                if !offscreen.isEmpty {
-                    let shown = listed.filter { server[$0.id]?.onscreen == true }.compactMap { s in s.el.frame.map { (s.id, $0) } }
-                    for (w, id) in offscreen {
-                        if let f = w.frame, let sibling = shown.first(where: { sameFrame($0.1, f) }) {
-                            localTabs[id] = sibling.0
-                        } else if known[id] == nil {
-                            localOffscreen.append(id)  // not shown yet (still opening), or a stray hidden window
-                        } else if offscreenMeansHidden {
-                            // Its app took it off screen but keeps it listed (closed to the tray, say): it's
-                            // counted as missing, and after a few looks gives its tile back.
-                            localOffscreen.append(id)
-                        }
-                    }
-                }
-                for (w, id) in listed {
-                    if localTabs[id] != nil || localOffscreen.contains(id) { continue }
-                    if let floating = known[id] {
-                        local[id] = Seen(el: w, pid: pid, info: nil, kind: floating ? .float : .tile)
-                        continue
-                    }
-                    let kind = classify(w, bundleID: bundle, layer: server[id]?.layer)
-                    guard kind != .ignore else { continue }
-                    t.watch(w, id: id, refcon: refcon)
-                    local[id] = Seen(el: w, pid: pid, info: WindowInfo(app: name, bundleID: bundle, title: w.title, pid: pid),
-                                     kind: kind, frame: w.frame)
-                }
-                lock.withLock {
-                    result.seen.merge(local) { a, _ in a }
-                    result.minimized.formUnion(localMinimized)
-                    result.fullscreen.formUnion(localFullscreen)
-                    result.minimizedNew.merge(localMinimizedNew) { a, _ in a }
-                    result.tabs.merge(localTabs) { a, _ in a }
-                    for id in localOffscreen { result.offscreen[id] = pid }
-                    if existing[pid] == nil { result.newTrackers[pid] = t }
-                }
-            }
+            let result = scan.run()
             let ms = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -1701,7 +1567,50 @@ final class WindowManager {
     }
 
     private func finishSync(_ scope: SyncScope, _ r: SyncResult) {
+        doing("scan result \(scope)")
+        for pid in r.backgroundOnly {
+            backgroundOnly[pid] = Date()
+            if r.goneApps.contains(pid) {
+                log("app \(pid) (\(NSRunningApplication(processIdentifier: pid)?.localizedName ?? "?")) is background-only now; its windows leave the layout")
+            }
+        }
+        for pid in r.trackerFailed {
+            let n = (trackerBackoff[pid]?.failures ?? 0) + 1
+            trackerBackoff[pid] = (n, Date().addingTimeInterval(min(30, 0.5 * pow(2, Double(n - 1)))))
+        }
+        for pid in r.newTrackers.keys { trackerBackoff[pid] = nil }
+        // Same ID, new element: its notifications were moved over during the scan; catch up on its title.
+        for (id, title) in r.rebound {
+            log("window \(id): new Accessibility element, title '\(title)'")
+            guard var info = model.windows[id]?.info, info.title != title else { continue }
+            info.title = title
+            model.updateInfo(id, info)
+            runRules(id)
+        }
+        for pid in r.goneApps { trackers[pid] = nil }
         syncInFlight = false
+        if !r.failedPids.isEmpty || !r.offscreen.isEmpty || !missing.isEmpty { needsSweep = true }
+        // One targeted retry after an incomplete read. A persistent failure waits
+        // for a fresh notification or the next sweep instead of spinning.
+        let retry = r.failedPids.subtracting(retryingApps)
+        if !retry.isEmpty {
+            retryingApps.formUnion(retry)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.requestSync(.apps(retry))
+            }
+        }
+        retryingApps = retryingApps.filter { !scope.contains($0) || r.failedPids.contains($0) }
+        for id in r.replaced {
+            forget(id)
+            parked[id] = nil
+            away[id] = nil
+            fullscreenAway[id] = nil
+            fullscreenSkipped.remove(id)
+            nativeFullscreen.remove(id)
+            fullscreenOnReturn.remove(id)
+            offscreenSeen.remove(id)
+            if focusWhenBack?.id == id { focusWhenBack = nil }
+        }
         let seen = r.seen
         for (id, m) in r.minimizedNew where away[id] == nil && model.windows[id] == nil {
             away[id] = (m.info, m.el, m.info.pid, model.focusedWorkspace.name, .distantPast)
@@ -1724,6 +1633,13 @@ final class WindowManager {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { self.requestSync(.apps(Set(fresh.values))) }
         }
         if let s = r.server { offscreenSeen = offscreenSeen.filter { s[$0] != nil } }
+        for id in r.lifted {
+            away[id] = nil
+            guard model.windows[id] != nil else { continue }
+            park(id)
+            if debug { log("window \(id) rose above normal windows: out of the layout") }
+            forget(id)
+        }
         for id in Array(model.windows.keys) where seen[id] == nil && r.tabs[id] == nil {
             guard let pid = pids[id], scope.contains(pid) || r.goneApps.contains(pid) else { continue }
             if r.failedPids.contains(pid) { continue }  // app didn't answer this time; nothing changed
@@ -1801,7 +1717,7 @@ final class WindowManager {
             }
             away[id] = nil
             fullscreenAway[id] = nil
-            if let p = parked.removeValue(forKey: id), Date() < p.until {
+            if let p = parked.removeValue(forKey: id), p.pid == s.pid, Date() < p.until {
                 model.addWindow(id, info: info, floating: p.floating, frame: nil, workspaceName: p.workspace,
                                 near: p.spot?.neighbor, before: p.spot?.before ?? false)
                 if let f = p.frame { model.restoreFloatingFrame(id, f) }
@@ -1836,6 +1752,10 @@ final class WindowManager {
         }
         if startup, case .all = scope {
             startup = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, !self.switcher.isOpen, let screen = self.switcherScreen else { return }
+                self.switcher.prepare(self.switcherRows(), on: screen.visibleFrame)
+            }
             lastFocused = nil
             if let s = restoring, !commandedDuringStartup { model.restoreFocus(workspace: s.focused) }
             restoring = nil
@@ -1856,6 +1776,8 @@ final class WindowManager {
             model.osFocused(id)
             model.run("zoom enable", on: id)
         }
+        if case .all = scope, let server = r.server { pruneStale(Set(server.keys)) }
+        if !r.replaced.isEmpty { syncScope = SyncScope.all.union(syncScope) }
         if !added.isEmpty { refreshOSFocus() }
         scheduleApply()
         startSync()
@@ -1880,7 +1802,7 @@ final class WindowManager {
 
     private func park(_ id: WindowID, for seconds: TimeInterval = .infinity) {
         guard let w = model.windows[id], let ws = w.workspace else { return }
-        parked[id] = (ws.name, w.isFloating, w.isFloating ? w.floatingFrame : nil, model.tileSpot(id),
+        parked[id] = (w.info.pid, ws.name, w.isFloating, w.isFloating ? w.floatingFrame : nil, model.tileSpot(id),
                       Date().addingTimeInterval(seconds))
         windowLostAt = Date()
     }
@@ -1905,7 +1827,8 @@ final class WindowManager {
         unsure.remove(id)
         liveFrames[id] = nil
         if liveResize == id { liveResize = nil }
-        if lastFocused == id { lastFocused = nil }
+        if pendingFocus?.id == id { pendingFocus = nil }
+        if lastFocused == id { lastFocused = nil; _ = focusGeneration.increment() }
     }
 
     // MARK: Apply
@@ -1928,7 +1851,9 @@ final class WindowManager {
     /// Animated layouts glide (`Animator`); `animate: false` (live drags) and display changes jump.
     private func apply(warp: Bool = true, leave: WindowID? = nil, animate: Bool = true) {
         doing("layout")
+        let layoutStart = CACurrentMediaTime()
         let placements = model.placements()
+        stats.record("layout", since: layoutStart)
         let fallback = model.focusedMonitor.visibleFrame
         let animated = animate && leave == nil && model.config.animations && model.config.animationDuration > 0
             && !startup && !instantNext && modDrag == nil && !tap.isMouseDown
@@ -2045,7 +1970,7 @@ final class WindowManager {
         // In a full-screen Space (a video, a game), focusing a desktop window would make macOS leave it: leave focus
         // to macOS there; it reports the right window when the user comes back. Only looked up when it matters.
         if yielded != model.focusedMonitor.id { yielded = nil }
-        if yielded != nil {
+        if switcher.isOpen || yielded != nil {
             // A popup over this display's tiles has the keyboard: focusing a tile would cover it or close it.
         } else if let f = model.focusedWindow {
             let on = model.focusedMonitor.id
@@ -2093,7 +2018,9 @@ final class WindowManager {
                     // Superseded (another focus, or a click) before it ran: a late focus would steal the keyboard.
                     guard let fj = focusJob, generation.value == fj.gen else { return }
                     for el in mates { el.perform(kAXRaiseAction) }  // the rest of its tab, under it
+                    let focusStart = CACurrentMediaTime()
                     Focus.focus(pid: fj.pid, windowID: fj.id, element: fj.el) { generation.value == fj.gen }
+                    stats.record("focus", since: focusStart)
                     // Tahoe sometimes leaves another app's window on top; raise once more unless focus moved on.
                     queue.asyncAfter(deadline: .now() + 0.12) {
                         if generation.value == fj.gen { fj.el.perform(kAXRaiseAction) }
@@ -2152,8 +2079,9 @@ final class WindowManager {
     /// each monitor shows, so the next switch knows where it came from.
     private func workspaceSlides(animated: Bool) -> [MonitorID: Motion.Slide] {
         var out: [MonitorID: Motion.Slide] = [:]
-        let order = model.sortedWorkspaces.map(\.name)
-        for ws in model.sortedWorkspaces where model.isVisible(ws) {
+        let sorted = model.sortedWorkspaces
+        let order = animated ? sorted.map(\.name) : []
+        for ws in sorted where model.isVisible(ws) {
             let mid = ws.monitorID
             defer { shownOn[mid] = ws.name }
             guard animated, let before = shownOn[mid], before != ws.name, let mon = model.monitor(mid),
@@ -2436,6 +2364,7 @@ final class WindowManager {
     }
 
     func updateStatus() {
+        if switcher.isOpen, let screen = switcherScreen { switcher.refresh(switcherRows(), on: screen.visibleFrame) }
         statusBar.update(model: model, secureInput: secureInput, spacesWarning: spacesWarning)
     }
 
@@ -2513,6 +2442,7 @@ final class WindowManager {
     /// A tiled (or floating) window went into macOS full screen: it leaves the layout until it comes back.
     private func enteredFullscreen(_ id: WindowID, pid: pid_t) {
         guardFullscreenTransition()
+        guard pids[id] == pid else { return }
         if let w = model.windows[id], let el = elements[id] { fullscreenAway[id] = (w.info, el, pid) }
         park(id)
         forget(id)
@@ -2568,11 +2498,6 @@ final class WindowManager {
             ],
             onClose: { [weak self] in self?.alertPanel = nil })
     }
-}
-
-/// Two frames of the same native tab group (equal up to rounding).
-func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
-    abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 && abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1
 }
 
 /// Where to park a window so ~1px stays on its monitor (macOS refuses fully off-screen frames).

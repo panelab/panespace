@@ -27,6 +27,29 @@ extension AXUIElement {
     var role: String? { string(kAXRoleAttribute) }
     var subrole: String? { string(kAXSubroleAttribute) }
     var title: String { string(kAXTitleAttribute) ?? "" }
+    // One round trip for the state needed on every scan. Some bridges only implement single reads.
+    var scanState: (minimized: Bool, fullscreen: Bool, overlay: Bool)? {
+        let keys = [kAXMinimizedAttribute, "AXFullScreen", kAXSubroleAttribute, "AXIdentifier"]
+        var values: CFArray?
+        let error = AXUIElementCopyMultipleAttributeValues(self, keys as CFArray, [], &values)
+        if error == .cannotComplete { return nil }
+        guard error == .success, let result = values as? [Any], result.count == keys.count else {
+            return (isMinimized, isFullScreen, false)
+        }
+        let overlay = WindowTraits.isOverlay(subrole: result[2] as? String, identifier: result[3] as? String)
+        return ((result[0] as? NSNumber)?.boolValue ?? isMinimized,
+                (result[1] as? NSNumber)?.boolValue ?? isFullScreen, overlay)
+    }
+
+    /// Titles in the window's native tab bar (Finder, Terminal, Ghostty...), nil without one.
+    var tabTitles: [String]? {
+        guard let children = raw(kAXChildrenAttribute) as? [AXUIElement],
+              let group = children.first(where: { $0.role == kAXTabGroupRole }),
+              let tabs = group.raw(kAXTabsAttribute) as? [AXUIElement] ?? group.raw(kAXChildrenAttribute) as? [AXUIElement]
+        else { return nil }
+        return tabs.map(\.title)
+    }
+
     var isMinimized: Bool { bool(kAXMinimizedAttribute) ?? false }
     /// In macOS full screen (its own Space), or on its way there.
     var isFullScreen: Bool { bool("AXFullScreen") ?? false }
@@ -67,6 +90,21 @@ extension AXUIElement {
         return AXValueGetValue(v as! AXValue, .cgSize, &s) ? s : nil
     }
 
+    /// Position, size and full-screen state from the same AX transaction.
+    var movementState: (CGRect?, Bool) {
+        let keys = [kAXPositionAttribute, kAXSizeAttribute, "AXFullScreen"]
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(self, keys as CFArray, [], &values) == .success,
+              let result = values as? [AnyObject], result.count == 3,
+              CFGetTypeID(result[0]) == AXValueGetTypeID(), CFGetTypeID(result[1]) == AXValueGetTypeID()
+        else { return (frame, isFullScreen) }
+        var point = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(result[0] as! AXValue, .cgPoint, &point),
+              AXValueGetValue(result[1] as! AXValue, .cgSize, &size) else { return (frame, isFullScreen) }
+        return (CGRect(origin: point, size: size), (result[2] as? NSNumber)?.boolValue ?? isFullScreen)
+    }
+
     var frame: CGRect? {
         guard let p = position, let s = size else { return nil }
         return CGRect(origin: p, size: s)
@@ -104,6 +142,24 @@ extension AXUIElement {
 
 /// Reads what classification needs from a window (a few AX calls), for `WindowTraits.kind`.
 func traits(_ w: AXUIElement, bundleID: String, layer: Int?) -> WindowTraits {
+    // Most new windows support one batch for the entire title bar. Older bridges
+    // can reject the batch or omit the role, in which case use the individual reads.
+    let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, "AXIdentifier",
+                kAXCloseButtonAttribute, kAXMinimizeButtonAttribute, kAXFullScreenButtonAttribute]
+    var values: CFArray?
+    if AXUIElementCopyMultipleAttributeValues(w, keys as CFArray, [], &values) == .success,
+       let fields = values as? [AnyObject], fields.count == keys.count,
+       let role = fields[0] as? String, let subrole = fields[1] as? String {
+        func button(_ i: Int) -> AXUIElement? {
+            guard CFGetTypeID(fields[i]) == AXUIElementGetTypeID() else { return nil }
+            return (fields[i] as! AXUIElement)
+        }
+        return WindowTraits(bundleID: bundleID, role: role, subrole: subrole, title: fields[2] as? String ?? "",
+                            identifier: fields[3] as? String, hasCloseButton: button(4) != nil,
+                            hasMinimizeButton: button(5) != nil,
+                            fullScreenButtonEnabled: button(6).map { $0.bool(kAXEnabledAttribute) ?? true },
+                            sizeSettable: w.isSettable(kAXSizeAttribute), layer: layer)
+    }
     let role = w.role ?? ""
     // Adobe's newer apps (Premiere 2026) report their main window as an AXLayoutArea: read it like a window.
     let windowLike = role == kAXWindowRole || (role == "AXLayoutArea" && bundleID.hasPrefix("com.adobe."))
@@ -123,6 +179,7 @@ func classify(_ w: AXUIElement, bundleID: String, layer: Int?) -> WindowKind {
 
 /// Window number → layer, for every window the window server knows (also off-screen).
 struct ServerWindow {
+    let owner: pid_t?
     let layer: Int
     /// On the current Space. A window that's on screen but gone from its app's list is closing.
     let onscreen: Bool
@@ -130,12 +187,14 @@ struct ServerWindow {
 
 func windowServerSnapshot() -> [CGWindowID: ServerWindow] {
     guard let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
-        as? [[String: Any]] else { return [:] }
+        as? [NSDictionary] else { return [:] }
     var out: [CGWindowID: ServerWindow] = [:]
+    out.reserveCapacity(list.count)
     for d in list {
-        if let n = d[kCGWindowNumber as String] as? Int {
-            out[CGWindowID(n)] = ServerWindow(layer: d[kCGWindowLayer as String] as? Int ?? 0,
-                                              onscreen: d[kCGWindowIsOnscreen as String] as? Bool ?? false)
+        if let n = d[kCGWindowNumber] as? CGWindowID {
+            out[n] = ServerWindow(owner: d[kCGWindowOwnerPID] as? pid_t,
+                                  layer: d[kCGWindowLayer] as? Int ?? 0,
+                                  onscreen: d[kCGWindowIsOnscreen] as? Bool ?? false)
         }
     }
     return out

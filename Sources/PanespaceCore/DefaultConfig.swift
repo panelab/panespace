@@ -8,8 +8,9 @@ public enum DefaultConfig {
 #            (i3's class/instance are accepted as aliases of app)
 # Find names for rules with: panespace list-windows
 
-# Panespace takes only three things, so every other shortcut stays with your apps:
+# Default shortcuts:
 #   alt+1…0        switch workspace          alt+shift+1…0   move the window there
+#   fn+tab         search and switch windows
 #   alt+space      the leader: then ONE key for everything else (a panel lists them)
 # Other modifiers: ctrl+alt, cmd, hyper, or Caps Lock (set $mod caps).
 set $mod alt
@@ -76,6 +77,7 @@ bindsym $mod+Shift+0 move container to workspace number 10
 # workspace 9 output secondary primary
 
 # ── Leader: alt+space, then ONE key ─────────────────────
+bindsym fn+tab switcher
 bindsym $mod+space mode "leader"
 mode --oneshot "leader" {
     bindsym space switcher                         # alt+space twice: search every window by app or title

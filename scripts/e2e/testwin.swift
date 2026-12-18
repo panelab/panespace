@@ -26,6 +26,19 @@ DispatchQueue.global().async {
             switch p.first {
             case "open": let n = Int(p[1]) ?? 1; say("ok " + (0..<n).map { _ in String(make(dialog: false)) }.joined(separator: " "))
             case "dialog": say("ok \(make(dialog: true))")
+            case "overlay":
+                let w = wins[Int(p[1])!]!
+                if p[2] == "on" {
+                    w.styleMask.remove(.resizable)
+                    w.level = .floating
+                    w.setFrame(NSRect(x: 80, y: 200, width: 340, height: 165), display: true)
+                } else {
+                    w.styleMask.insert(.resizable)
+                    w.level = .normal
+                    w.setFrame(NSRect(x: 180, y: 200, width: 520, height: 380), display: true)
+                }
+                say("ok")
+            case "rename": wins[Int(p[1])!]?.title = p[2]; say("ok")
             case "minimize": wins[Int(p[1])!]?.miniaturize(nil); say("ok")
             case "restore": wins[Int(p[1])!]?.deminiaturize(nil); say("ok")
             case "close": wins[Int(p[1])!]?.close(); wins[Int(p[1])!] = nil; say("ok")

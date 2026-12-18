@@ -47,6 +47,12 @@ public struct WindowTraits: Equatable {
     /// Apps whose windows are progress or utility panels that only look like normal windows.
     static let alwaysFloat: Set<String> = ["cx.c3.theunarchiver", "com.apple.archiveutility", "com.apple.installer"]
 
+    /// Explicit picture-in-picture metadata, including windows still on the normal layer.
+    /// A small frame or a floating panel alone is also common for real dialogs.
+    public static func isOverlay(subrole: String?, identifier: String?) -> Bool {
+        subrole == "AXPictureInPicture" || identifier == "PictureInPictureWindow" || identifier == "PiPWindow"
+    }
+
     /// After AeroSpace/yabai's heuristics, plus the fixes for what they got wrong.
     public var kind: WindowKind {
         let adobe = bundleID.hasPrefix("com.adobe.")
@@ -54,6 +60,7 @@ public struct WindowTraits: Equatable {
         guard role == "AXWindow" || (adobe && role == "AXLayoutArea") else { return .ignore }
         // Above normal windows: menus, overlays, screen-recorder pills, picture-in-picture, HUDs.
         if let layer, layer != 0 { return .ignore }
+        if Self.isOverlay(subrole: subrole, identifier: identifier) { return .ignore }
         let bare = !hasCloseButton && title.isEmpty  // no close button, no title: a popup, not a window
         switch subrole {
         case "AXStandardWindow":

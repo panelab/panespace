@@ -9,6 +9,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
     private var item: NSStatusItem?
     private weak var manager: WindowManager?
     private var renderedKey = ""
+    private var lastWorkspace: String?
 
     func install(manager: WindowManager) {
         self.manager = manager
@@ -24,7 +25,9 @@ final class StatusBar: NSObject, NSMenuDelegate {
     func update(model: Model, secureInput: Bool, spacesWarning: String?) {
         // Per display: the focused display's own workspaces (the others have their own 1, 2, 3…).
         let here = model.focusedWorkspace.monitorID
-        let slots = model.sortedWorkspaces.filter {
+        let look = WorkspaceIcon.Look(rawValue: model.config.workspaceIndicator) ?? .number
+        let all = [.segmented, .dots, .tiles].contains(look)
+        let slots = (all ? model.sortedWorkspaces : [model.focusedWorkspace]).filter {
             (!$0.isEmpty || model.isVisible($0)) && (!model.config.perOutputWorkspaces || $0.monitorID == here)
                 && (!model.isAway($0) || model.isVisible($0))
         }.map { ws in
@@ -32,12 +35,20 @@ final class StatusBar: NSObject, NSMenuDelegate {
                                style: ws === model.focusedWorkspace ? .focused : model.isVisible(ws) ? .visible : .occupied)
         }
         let mode = model.mode == "default" ? nil : model.mode
-        let look = WorkspaceIcon.Look(rawValue: model.config.workspaceIndicator) ?? .number
         let warn = spacesWarning != nil
         let key = "\(slots)|\(mode ?? "")|\(secureInput)|\(look)|\(warn)"
         guard key != renderedKey, let button = item?.button else { return }  // re-render only on change
         renderedKey = key
         button.image = WorkspaceIcon.render(slots: slots, mode: mode, secureInput: secureInput, warning: warn, look: look)
+        if let lastWorkspace, lastWorkspace != model.focusedWorkspace.name,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let pulse = CAKeyframeAnimation(keyPath: "transform.scale")
+            pulse.values = [1, 1.12, 1]
+            pulse.duration = 0.16
+            button.wantsLayer = true
+            button.layer?.add(pulse, forKey: "workspace")
+        }
+        lastWorkspace = model.focusedWorkspace.name
         let focused = model.label(model.focusedWorkspace)
         button.setAccessibilityLabel("Panespace, workspace \(focused)" + (mode.map { ", \($0) mode" } ?? ""))
         // Only a warning gets a tooltip: re-setting one on every workspace switch leaves it stuck mid-screen on
@@ -65,10 +76,22 @@ final class StatusBar: NSObject, NSMenuDelegate {
         }
         if menu.numberOfItems > 0 { menu.addItem(.separator()) }
 
+        menu.addItem(commandItem("Find Window…", "switcher", symbol: "magnifyingglass"))
+        menu.addItem(commandItem("Window Hints", "hints", symbol: "character.cursor.ibeam"))
+        menu.addItem(.separator())
         menu.addItem(header("Workspaces"))
         for ws in model.sortedWorkspaces where !ws.isEmpty || model.isVisible(ws) {
             menu.addItem(workspaceItem(ws, model))
         }
+
+        let navigation = NSMenuItem(title: "Switch Workspace", action: nil, keyEquivalent: "")
+        navigation.image = symbol("arrow.left.arrow.right")
+        let sub = NSMenu()
+        sub.addItem(commandItem("Previous Workspace", "workspace prev", symbol: "chevron.left"))
+        sub.addItem(commandItem("Next Workspace", "workspace next", symbol: "chevron.right"))
+        sub.addItem(commandItem("Last Workspace", "workspace back_and_forth", symbol: "arrow.uturn.backward"))
+        navigation.submenu = sub
+        menu.addItem(navigation)
 
         // The focused window's actions. Only number keys are bound by default, so this is how to reach them.
         if let w = model.focusedWindow, let ws = w.workspace {
@@ -85,17 +108,11 @@ final class StatusBar: NSObject, NSMenuDelegate {
                     menu.addItem(commandItem("Balance Sizes", "balance", symbol: "equal.square"))
                 }
             }
+            menu.addItem(commandItem("Close Window", "kill", symbol: "xmark.square"))
         }
-        menu.addItem(.separator())
-
-        // Quick controls: the things worth reaching without remembering a key.
-        menu.addItem(header("Quick Controls"))
-        menu.addItem(commandItem("Find Window…", "switcher", symbol: "magnifyingglass"))
-        menu.addItem(commandItem("Window Hints", "hints", symbol: "character.cursor.ibeam"))
-        menu.addItem(commandItem("Previous Workspace", "workspace prev", symbol: "chevron.left"))
-        menu.addItem(commandItem("Next Workspace", "workspace next", symbol: "chevron.right"))
-        menu.addItem(commandItem("Last Workspace", "workspace back_and_forth", symbol: "arrow.uturn.backward"))
         if model.monitors.count > 1 {
+            menu.addItem(.separator())
+            menu.addItem(header("Displays"))
             menu.addItem(commandItem("Focus Other Display", "focus output next", symbol: "display.2"))
             if model.focusedWindow != nil {
                 menu.addItem(commandItem("Send Window to Other Display", "move container to output next",
@@ -105,9 +122,6 @@ final class StatusBar: NSObject, NSMenuDelegate {
                                      symbol: "rectangle.portrait.on.rectangle.portrait"))
             menu.addItem(commandItem("Swap Displays' Workspaces", "swap workspace with output next",
                                      symbol: "rectangle.2.swap"))
-        }
-        if model.focusedWindow != nil {
-            menu.addItem(commandItem("Close Window", "kill", symbol: "xmark.square"))
         }
         menu.addItem(.separator())
 
@@ -209,6 +223,7 @@ final class StatusBar: NSObject, NSMenuDelegate {
         sub.addItem(choices("Menu Bar Indicator", key: "workspace_indicator", current: model.config.workspaceIndicator,
                             StatusBar.indicators))
         sub.addItem(.separator())
+        sub.addItem(menuItem("Keyboard Shortcuts…", #selector(editShortcuts)))
         sub.addItem(menuItem("Edit Config…", #selector(editConfig)))
         sub.addItem(menuItem("Reload Config", #selector(reload), shortcut: "reload"))
         let item = NSMenuItem(title: "Settings", action: nil, keyEquivalent: "")
@@ -275,7 +290,12 @@ final class StatusBar: NSObject, NSMenuDelegate {
         i.target = self
         if let name { i.image = symbol(name) }
         if let combo = manager?.model.config.modes["default"]?.first(where: { commands.contains($0.value) })?.key,
-           let name = combo.keyName, name.count == 1, !combo.modifiers.contains(.caps) {
+           let name = combo.keyName, !combo.modifiers.contains(.caps) {
+            // AppKit cannot reliably render Globe shortcuts as native menu equivalents.
+            if combo.modifiers.contains(.fn) || name.count != 1 {
+                i.title = title + "     " + WhichKey.keycap(combo).replacingOccurrences(of: "fn tab", with: "Fn ⇥")
+                return i
+            }
             i.keyEquivalent = name
             var m: NSEvent.ModifierFlags = []
             if combo.modifiers.contains(.control) { m.insert(.control) }
@@ -383,6 +403,46 @@ final class StatusBar: NSObject, NSMenuDelegate {
         } catch {
             alert("Couldn't save the config", error.localizedDescription)
         }
+    }
+
+    @objc private func editShortcuts() {
+        guard let manager else { return }
+        do {
+            let url = manager.configURL
+            let source = try String(contentsOf: url, encoding: .utf8)
+            let config = Config.parse(source)
+            let bindings = config.modes.keys.sorted().flatMap { mode in
+                (config.modes[mode] ?? [:]).sorted { $0.key.description < $1.key.description }
+                    .map { (mode, $0.key, $0.value) }
+            }
+            guard !bindings.isEmpty else { return alert("No shortcuts", "Add a bindsym line in Edit Config first.") }
+            let picker = NSPopUpButton(frame: NSRect(x: 0, y: 40, width: 400, height: 26))
+            for (mode, key, command) in bindings {
+                picker.addItem(withTitle: "\(mode)   ·   \(key)   —   \(command)")
+            }
+            let input = NSTextField(frame: NSRect(x: 2, y: 4, width: 396, height: 24))
+            input.placeholderString = "New shortcut, e.g. ctrl+shift+space"
+            input.setAccessibilityLabel("New shortcut")
+            let box = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 70))
+            box.addSubview(picker)
+            box.addSubview(input)
+            let dialog = NSAlert()
+            dialog.messageText = "Keyboard Shortcuts"
+            dialog.informativeText = "Choose a binding and type a new key combination. Changes apply immediately."
+            dialog.accessoryView = box
+            dialog.addButton(withTitle: "Save")
+            dialog.addButton(withTitle: "Cancel")
+            dialog.window.initialFirstResponder = input
+            NSApp.activate(ignoringOtherApps: true)
+            guard dialog.runModal() == .alertFirstButtonReturn else { return }
+            let (mode, key, _) = bindings[picker.indexOfSelectedItem]
+            let updated = try Config.rebind(source, mode: mode, from: key, to: input.stringValue)
+            guard try String(contentsOf: url, encoding: .utf8) == source else {
+                return alert("Config changed", "Reopen Keyboard Shortcuts to load the latest bindings.")
+            }
+            try updated.write(to: url.resolvingSymlinksInPath(), atomically: true, encoding: .utf8)
+            manager.reload()
+        } catch { alert("Couldn't change shortcut", error.localizedDescription) }
     }
 
     private func alert(_ title: String, _ text: String) {

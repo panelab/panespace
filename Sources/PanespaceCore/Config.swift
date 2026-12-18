@@ -16,6 +16,7 @@ public struct Assignment {
 /// i3-compatible config. Unknown i3 directives (bar, font, client.*, …) are ignored so
 /// an existing i3 config mostly just works.
 public struct Config {
+    var bindingLines: [String: [KeyCombo: Int]] = [:]
     public var modes: [String: [KeyCombo: String]] = ["default": [:]]
     /// Modes declared `mode --oneshot "name" {`: one key, then back to default. A key the mode doesn't bind
     /// just leaves it (and is swallowed). Made for a leader key.
@@ -225,6 +226,7 @@ public struct Config {
                 if release { warn("--release is not supported; binding fires on press") }
                 do { _ = try CommandParser.parse(command) } catch { warn("\(keySpec): \(error)") }
                 let mode = modeStack.last ?? "default"
+                c.bindingLines[mode, default: [:]][combo] = lineNo - 1
                 c.modes[mode, default: [:]][combo] = command
 
             case "mode":

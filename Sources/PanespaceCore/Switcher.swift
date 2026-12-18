@@ -29,13 +29,15 @@ extension Model {
     public func switcherEntries() -> [SwitcherEntry] {
         func entry(_ w: WindowNode, _ ws: Workspace?) -> SwitcherEntry {
             SwitcherEntry(id: w.id, app: w.info.app, bundleID: w.info.bundleID, pid: w.info.pid, title: w.info.title,
-                          workspace: ws?.name, isFloating: w.isFloating)
+                          workspace: ws.map(label), isFloating: w.isFloating)
         }
         func ordered(_ ws: Workspace) -> [WindowNode] {
-            ws.mru + ws.allWindows.filter { w in !ws.mru.contains { $0 === w } }
+            let recent = Set(ws.mru.map(\.id))
+            return ws.mru + ws.allWindows.filter { !recent.contains($0.id) }
         }
-        let shown = sortedWorkspaces.filter { isVisible($0) && $0 !== focusedWorkspace }
-        let hidden = sortedWorkspaces.filter { !isVisible($0) }
+        let orderedSpaces = sortedWorkspaces
+        let shown = orderedSpaces.filter { isVisible($0) && $0 !== focusedWorkspace }
+        let hidden = orderedSpaces.filter { !isVisible($0) }
         var out = ([focusedWorkspace] + shown + hidden).flatMap { ws in ordered(ws).map { entry($0, ws) } }
         out += scratchpad.filter { $0.workspace == nil }.map { entry($0, nil) }
         if let f = focusedWindow, let i = out.firstIndex(where: { $0.id == f.id }) { out.append(out.remove(at: i)) }
@@ -46,52 +48,88 @@ extension Model {
 /// Fuzzy matching for the switcher, VS Code style: the query's characters in order, anywhere in the text.
 /// Higher scores for runs of consecutive characters, word starts and the app name; nil when it doesn't match.
 public enum Fuzzy {
+    /// Prepare each title once per open panel, then reuse it across keystrokes.
+    public struct Index {
+        private var rows: [Row]
+
+        public init(_ entries: [SwitcherEntry]) { rows = entries.map(Row.init) }
+
+        /// Preserve the new recency order and only normalize new or changed rows.
+        @discardableResult
+        public mutating func update(_ entries: [SwitcherEntry]) -> Bool {
+            if rows.elementsEqual(entries, by: { $0.entry == $1 }) { return false }
+            var existing: [WindowID: Row] = [:]
+            for row in rows { existing[row.entry.id] = row }
+            rows = entries.map { entry in
+                if let row = existing[entry.id], row.entry == entry { return row }
+                return Row(entry)
+            }
+            return true
+        }
+
+        public func filter(_ query: String) -> [SwitcherEntry] {
+            let q = query.lowercased().filter { !$0.isWhitespace }
+            if q.isEmpty { return rows.map(\.entry) }
+            // Swift's stable sort preserves recency when scores tie.
+            return rows.compactMap { row in row.score(q).map { (row.entry, $0) } }
+                .sorted { $0.1 > $1.1 }.map(\.0)
+        }
+    }
+
+    private struct Row {
+        let entry: SwitcherEntry
+        let app, title, workspace, combined: [Character]
+
+        init(_ entry: SwitcherEntry) {
+            self.entry = entry
+            app = Array(entry.app.lowercased())
+            title = Array(entry.title.lowercased())
+            combined = app + [" "] + title
+            workspace = Array((entry.workspace ?? "").lowercased())
+        }
+
+        func score(_ q: String) -> Int? {
+            let appMatch = Fuzzy.score(q, in: app)
+            var best = appMatch.map { $0 * 3 / 2 + 20 }
+            func consider(_ value: Int?) {
+                if let value, value > (best ?? Int.min) { best = value }
+            }
+            consider(Fuzzy.score(q, in: title))
+            // A match entirely in the app has the same prefix score in the combined
+            // string and a larger length penalty. Only a cross-field match can improve it.
+            // If the first character is absent from the app, the title alone
+            // already scores at least as highly as the same match after a space.
+            if let first = q.first, app.contains(first), (appMatch == nil || (appMatch ?? 0) < -40) {
+                consider(Fuzzy.score(q, in: combined))
+            }
+            if Fuzzy.score(q, in: workspace) != nil ||
+                (q.hasPrefix("ws") && !workspace.isEmpty && q.dropFirst(2).elementsEqual(workspace)) {
+                consider(30)
+            }
+            return best
+        }
+    }
+
     public static func score(_ query: String, _ e: SwitcherEntry) -> Int? {
         let q = query.lowercased().filter { !$0.isWhitespace }
-        if q.isEmpty { return 0 }
-        // The app name counts more than the title; "3" or "ws3" finds windows on workspace 3.
-        let app = score(q, in: e.app).map { $0 * 3 / 2 + 20 }
-        let title = score(q, in: e.title)
-        let both = score(q, in: e.app + " " + e.title)
-        let ws = e.workspace.flatMap { name in score(q, in: name).map { _ in q.count <= name.count + 2 ? 30 : 0 } }
-            ?? (q == e.workspace.map { "ws" + $0 } ? 30 : nil)
-        return [app, title, both, ws].compactMap { $0 }.max()
+        return q.isEmpty ? 0 : Row(e).score(q)
     }
 
-    /// Subsequence score of `q` (already lowercased) in `text`.
-    static func score(_ q: String, in text: String) -> Int? {
-        let t = Array(text.lowercased())
-        let qs = Array(q)
-        guard !qs.isEmpty, qs.count <= t.count else { return nil }
+    private static func score(_ q: String, in t: [Character]) -> Int? {
         var score = 0, ti = 0, run = 0
-        var prev: Character = " "
-        for c in qs {
-            var found = false
-            while ti < t.count {
-                let ch = t[ti]
-                let before = ti > 0 ? t[ti - 1] : " "
-                ti += 1
-                if ch == c {
-                    run = prev == before && ti > 1 && run > 0 ? run + 1 : 1
-                    let wordStart = !(before.isLetter || before.isNumber)
-                    score += 1 + (run > 1 ? 5 * run : 0) + (wordStart ? 8 : 0) + (ti == 1 ? 10 : 0)
-                    prev = ch
-                    found = true
-                    break
-                }
-                run = 0
-            }
-            if !found { return nil }
+        for c in q {
+            while ti < t.count && t[ti] != c { ti += 1; run = 0 }
+            guard ti < t.count else { return nil }
+            let before: Character = ti == 0 ? " " : t[ti - 1]
+            run += 1
+            let wordStart = !(before.isLetter || before.isNumber)
+            score += 1 + (run > 1 ? 5 * run : 0) + (wordStart ? 8 : 0) + (ti == 0 ? 10 : 0)
+            ti += 1
         }
-        return score - t.count / 8  // shorter texts win ties
+        return score - t.count / 8
     }
 
-    /// Entries matching `query`, best first; ties keep the given order (recency).
     public static func filter(_ query: String, _ entries: [SwitcherEntry]) -> [SwitcherEntry] {
-        if query.trimmingCharacters(in: .whitespaces).isEmpty { return entries }
-        return entries.enumerated()
-            .compactMap { i, e in score(query, e).map { (e, $0, i) } }
-            .sorted { ($0.1, -$0.2) > ($1.1, -$1.2) }
-            .map(\.0)
+        Index(entries).filter(query)
     }
 }
