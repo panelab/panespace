@@ -181,6 +181,14 @@ final class SwitcherTests: XCTestCase {
         SwitcherEntry(id: id, app: app, bundleID: "", pid: 0, title: title, workspace: ws, isFloating: false)
     }
 
+    func testRepeatedWindowSearchKeepsTiesAndClears() {
+        let index = Fuzzy.Index([e(2, "Dia", "Café", ws: "3"), e(1, "Dia", "Café", ws: "4")])
+        XCTAssertEqual(index.filter("D CAFÉ").map(\.id), [2, 1])
+        XCTAssertEqual(index.filter("ws4").map(\.id), [1])
+        XCTAssertTrue(index.filter("missing").isEmpty)
+        XCTAssertEqual(index.filter("  ").map(\.id), [2, 1])
+    }
+
     func testFuzzyPrefersAppNamesAndWordStarts() {
         let all = [e(1, "Zen", "Issues · AeroSpace"), e(2, "Ghostty", "~/zspace"), e(3, "WhatsApp", "WhatsApp"),
                    e(4, "Google Chrome", "Gmail - Inbox", ws: "3")]

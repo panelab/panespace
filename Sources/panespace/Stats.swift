@@ -16,19 +16,41 @@ final class Stats {
     private var slowestFrame = 0.0
     private var syncs: [Double] = []
     private var syncCount = 0
+    private var phases: [String: [Double]] = [:]
+
+    func record(_ phase: String, since start: Double) {
+        let elapsed = (CACurrentMediaTime() - start) * 1000
+        lock.withLock {
+            phases[phase, default: []].append(elapsed)
+            if phases[phase]!.count > 200 { phases[phase]!.removeFirst() }
+        }
+    }
     /// (time, CPU seconds) every 30 s, for the recent CPU use.
     private var cpuSamples: [(Double, Double)] = []
 
     /// Times the main thread didn't answer for a while (keys and layout wait on it), and what it was doing.
     private var stalls = 0
     private var worstStall = 0.0
-    private var lastStall: (ms: Double, doing: String, at: Date)?
+    private var lastStall: (ms: Double, doing: String, at: Date, stack: [String])?
+    /// Per app: scans that took over 100 ms, and the slowest one, so a slow scan names its app.
+    private var slowApps: [String: (count: Int, worst: Double)] = [:]
 
-    func stall(_ ms: Double, doing: String) {
+    func stall(_ ms: Double, doing: String, stack: [String] = []) {
         lock.withLock {
             stalls += 1
             worstStall = max(worstStall, ms)
-            lastStall = (ms, doing, Date())
+            lastStall = (ms, doing, Date(), stack)
+        }
+    }
+
+    func appScan(_ app: String, since start: Double) {
+        let ms = (CACurrentMediaTime() - start) * 1000
+        lock.withLock {
+            phases["app_scan", default: []].append(ms)
+            if phases["app_scan"]!.count > 200 { phases["app_scan"]!.removeFirst() }
+            guard ms > 100 else { return }
+            let old = slowApps[app] ?? (0, 0)
+            slowApps[app] = (old.count + 1, max(old.worst, ms))
         }
     }
 
@@ -66,7 +88,7 @@ final class Stats {
         }
     }
 
-    func json(windows: Int, workspaces: Int, displays: Int) -> [String: Any] {
+    func json(windows: Int, workspaces: Int, displays: Int, raw: Bool = false) -> [String: Any] {
         let now = CACurrentMediaTime(), cpu = Self.cpuSeconds()
         return lock.withLock {
             let up = now - started
@@ -74,8 +96,10 @@ final class Stats {
                 guard !v.isEmpty else { return [:] }
                 let s = v.sorted()
                 func r(_ x: Double) -> Double { (x * 10).rounded() / 10 }
-                return ["last": r(v.last!), "median": r(s[s.count / 2]), "p95": r(s[min(s.count - 1, s.count * 95 / 100)]),
-                        "max": r(s.last!), "samples": v.count]
+                var out: [String: Any] = ["last": r(v.last!), "median": r(s[s.count / 2]),
+                                          "p95": r(s[min(s.count - 1, s.count * 95 / 100)]), "max": r(s.last!), "samples": v.count]
+                if raw { out["values"] = v.map(r) }  // `panespace msg -t get_stats raw`: for before/after comparisons
+                return out
             }
             var out: [String: Any] = [
                 "uptime_s": Int(up),
@@ -93,9 +117,14 @@ final class Stats {
                 "stalls": stalls,
                 "worst_stall_ms": worstStall.rounded(),
             ]
+            for (name, samples) in phases { out[name + "_ms"] = summary(samples) }
             if let l = lastStall {
                 out["last_stall"] = ["ms": l.ms.rounded(), "doing": l.doing,
-                                     "ago_s": Int(Date().timeIntervalSince(l.at))]
+                                     "ago_s": Int(Date().timeIntervalSince(l.at)), "stack": l.stack] as [String: Any]
+            }
+            if !slowApps.isEmpty {
+                out["slow_app_scans"] = slowApps.map { ["app": $0.key, "over_100ms": $0.value.count, "worst_ms": $0.value.worst.rounded()] as [String: Any] }
+                    .sorted { ($0["worst_ms"] as! Double) > ($1["worst_ms"] as! Double) }
             }
             if let first = cpuSamples.first, now - first.0 > 1 {
                 out["cpu_recent_percent"] = ((cpu - first.1) / (now - first.0) * 1000).rounded() / 10

@@ -26,7 +26,7 @@
 - **i3 config syntax.** `bindsym`, modes, `for_window` / `assign` rules, gaps, scratchpad, `back_and_forth`.
 - **Mouse.** Drag the edge between two windows and both resize live. Drag a window by its title bar (or `$mod`+drag) and a box shows where it will land: on another window's middle they swap, near an edge it goes beside it on that side, on an empty display it takes the display. Tabs dragged out of a browser or terminal stay on the display you drop them on. Double-click a title bar to zoom that window to the full screen; double-click again to put it back.
 - **Window hints.** `hints` puts a letter on every window you can see, on every display; type it to jump there. `hints swap` swaps the focused window with the one you pick.
-- **Window switcher.** `switcher` searches every window by app, title or workspace.
+- **Window switcher.** **Fn + Tab** (`bindsym fn+tab switcher`) searches by app, title or workspace. Use Tab or Shift + Tab to navigate, Return to switch and Esc to cancel.
 - **Trackpad gestures.** Swipe sideways with four fingers and the workspaces follow your fingers like Spaces, snapping to the nearest one when you lift. Swipe up to zoom the focused window, down to put it back. Set `gesture_fingers 3` to use three, and turn off macOS's own swipes with the same finger count in System Settings → Trackpad → More Gestures.
 - **Animations.** Windows glide when the layout changes: opening and closing, moving and swapping, resizing, and switching workspaces, which slide like macOS Spaces. Turn them off with `animations no`.
 - **Menu bar.** Shows the current workspace. Its menu switches workspaces, floats or fullscreens the focused window, changes the layout, and edits settings.
@@ -56,13 +56,18 @@ Before you start:
 
 ## Keys
 
-Panespace takes only three shortcuts, so every other key, alt+drag and alt+scroll stay with your apps. `$mod` is ⌥ (alt) by default; change it with `set $mod ctrl+alt | caps | cmd | hyper`, or from the menu bar.
+The default bindings leave alt+drag and alt+scroll available to your apps. `$mod` is ⌥ (alt) by default; change it with `set $mod ctrl+alt | caps | cmd | hyper`, or from the menu bar.
 
 | Keys | Action |
 |---|---|
 | `$mod+1…0` | Switch to workspace 1…10 |
 | `$mod+Shift+1…0` | Move the window to a workspace |
+| `fn+tab` | Search and switch windows |
 | `$mod+space` | Leader: then **one** key (a panel lists them) |
+
+Choose **Settings → Keyboard Shortcuts…** in the menu bar to change an existing binding. Select the command in its mode, enter a combination such as `ctrl+shift+space`, and save. The editor checks for conflicts and preserves surrounding comments and variables.
+
+Inside the switcher, **⌘Y** toggles a preview of the selected window on macOS 14 or later. Previews require Screen Recording access for the running build. Search works without it. Previews refresh only while enabled and close when the switcher closes.
 
 After `$mod+space`:
 

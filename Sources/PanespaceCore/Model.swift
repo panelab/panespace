@@ -83,6 +83,14 @@ public final class Model {
         monitors = ms.sorted { ($0.frame.minX, $0.frame.minY) < ($1.frame.minX, $1.frame.minY) }
         let ids = Set(ms.map(\.id))
         for id in visible.keys where !ids.contains(id) { visible[id] = nil }
+        // A monitor can keep its ID across a rotation, resolution change or rearrangement.
+        for ws in workspaces {
+            guard let previous = old.first(where: { $0.id == ws.monitorID }),
+                  let current = monitor(ws.monitorID), previous.frame != current.frame else { continue }
+            for w in ws.floating where w.floatingFrame != nil {
+                moveFloating(w, from: previous, to: current)
+            }
+        }
         // Displaced: its display is gone. It keeps its home, to go back when the display returns.
         for ws in workspaces where !ids.contains(ws.monitorID) {
             let target = assignedMonitor(for: ws.name) ?? mainMonitor
@@ -338,7 +346,7 @@ public final class Model {
     }
 
     func moveFloating(_ w: WindowNode, from a: Monitor?, to b: Monitor) {
-        guard a?.id != b.id else { return }
+        guard a != b else { return }
         let v = b.visibleFrame
         var f = w.floatingFrame ?? centered(size: CGSize(width: v.width * 0.6, height: v.height * 0.6), in: v)
         if let a {
@@ -490,6 +498,10 @@ public final class Model {
         guard let w = windows[id], w.isFloating else { return }
         w.floatingFrame = f
         w.floatingFrameDirty = true
+        // The original monitor may have disappeared while the window was minimized.
+        if let ws = w.workspace, let display = monitor(ws.monitorID), !display.visibleFrame.intersects(f) {
+            moveFloating(w, from: nil, to: display)
+        }
     }
 
     /// Where every window lives, in visual order, for saving the session. Scratchpad windows have no workspace.

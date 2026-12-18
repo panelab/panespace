@@ -140,7 +140,19 @@ func listWindows() -> Never {
 
 private func lastStall(_ s: [String: Any]) -> String {
     guard let l = s["last_stall"] as? [String: Any] else { return "" }
-    return " · last \(l["ms"] ?? "–") ms, \(l["ago_s"] ?? "–") s ago, during \(l["doing"] ?? "?")"
+    var out = " · last \(l["ms"] ?? "–") ms, \(l["ago_s"] ?? "–") s ago, during \(l["doing"] ?? "?")"
+    // Panespace's own frames first: they say what started the work. Then the innermost system frames.
+    if let stack = l["stack"] as? [String], !stack.isEmpty {
+        out += "\n                     " + stack.prefix(12).joined(separator: "\n                     ")
+    }
+    return out
+}
+
+private func slowApps(_ s: [String: Any]) -> String {
+    guard let apps = s["slow_app_scans"] as? [[String: Any]], !apps.isEmpty else { return "" }
+    return "\n  slow app scans     " + apps.prefix(4).map { a in
+        "\(a["app"] ?? "?") \(a["over_100ms"] ?? 0)× over 100 ms, worst \(a["worst_ms"] ?? "–") ms"
+    }.joined(separator: " · ")
 }
 
 /// `panespace stats`: the daemon's numbers, readable.
@@ -150,10 +162,14 @@ func printStats() -> Never {
         fputs("panespace: not running (no socket at \(IPC.socketPath))\n", stderr)
         exit(1)
     }
-    func n(_ k: String) -> String { s[k].map { "\($0)" } ?? "–" }
+    func number(_ value: Any?) -> String {
+        guard let n = value as? NSNumber else { return "–" }
+        return String(format: "%.1f", n.doubleValue).replacingOccurrences(of: #"\.0$"#, with: "", options: .regularExpression)
+    }
+    func n(_ k: String) -> String { number(s[k]) }
     func dist(_ k: String) -> String {
         guard let d = s[k] as? [String: Any], let med = d["median"] else { return "no samples yet" }
-        return "median \(med) ms · p95 \(d["p95"] ?? "–") ms · worst \(d["max"] ?? "–") ms  (\(d["samples"] ?? 0) samples)"
+        return "median \(number(med)) ms · p95 \(number(d["p95"])) ms · worst \(number(d["max"])) ms  (\(d["samples"] ?? 0) samples)"
     }
     let up = (s["uptime_s"] as? Int) ?? 0
     print("""
@@ -161,6 +177,11 @@ func printStats() -> Never {
       key → first frame  \(dist("key_to_frame_ms"))
       animations         \(n("animations")) · \(n("fps_avg")) fps average · slowest frame \(n("slowest_frame_ms")) ms
       window scans       \(n("syncs")) · \(dist("sync_ms"))
+      server snapshot    \(dist("snapshot_ms"))
+      per-app scan       \(dist("app_scan_ms"))\(slowApps(s))
+      layout calculation \(dist("layout_ms"))
+      focus request      \(dist("focus_ms"))
+      switcher setup     \(dist("switcher_ms"))
       main-thread stalls \(n("stalls")) over 250 ms · worst \(n("worst_stall_ms")) ms\(lastStall(s))
       CPU                \(n("cpu_avg_percent"))% average · \(n("cpu_recent_percent"))% last few minutes
       memory             \(n("memory_mb")) MB · \(n("threads")) threads

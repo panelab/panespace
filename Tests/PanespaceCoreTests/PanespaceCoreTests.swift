@@ -903,9 +903,10 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(c.warnings, [])
         XCTAssertEqual(c.gaps.inner, 8)
         XCTAssertEqual(c.modes.keys.sorted(), ["default", "leader", "resize"])
-        // Only alt+number, alt+shift+number and alt+space: every other shortcut stays with the apps.
+        // Only alt+number, alt+shift+number alt+space and fn+tab: every other shortcut stays with the apps.
         let def = c.modes["default"] ?? [:]
-        XCTAssertEqual(def.count, 21)
+        XCTAssertEqual(def.count, 22)
+        XCTAssertEqual(def[KeyCombo(keyCode: 0x30, modifiers: [.fn])], "switcher")
         XCTAssertEqual(def[KeyCombo(keyCode: 0x12, modifiers: [.option])], "workspace number 1")
         XCTAssertEqual(def[KeyCombo(keyCode: 0x12, modifiers: [.option, .shift])], "move container to workspace number 1")
         XCTAssertEqual(def[KeyCombo(keyCode: 0x31, modifiers: [.option])], "mode \"leader\"")

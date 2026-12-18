@@ -151,7 +151,7 @@ def pid_of(name):
 
 def main():
     start_ws = next(w["name"] for w in msg(t="get_workspaces") if w.get("focused"))
-    pane, ws_pid = pid_of("Panespace.app/Contents/MacOS/panespace"), pid_of("WindowServer")
+    pane, ws_pid = pid_of("Panespace(Dev)?.app/Contents/MacOS/panespace"), pid_of("WindowServer")
     stats0 = msg(t="get_stats")
     run("workspace e2e")
     a = App("A")
@@ -303,6 +303,17 @@ def main():
         time.sleep(0.6); dt, bad = settle(); t_close = time.time() - t0
         n_left = len(ws_nodes("e2e")[0])
         check("stress: closing 8 gives their space back", n_left == 4 and not bad, f"{n_left} tiles left, {t_close:.2f}s {bad}")
+
+        # A call becomes an overlay. Return to the original workspace even after switching away.
+        a.do(f"overlay {ks[3]} on")
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline and any(n["id"] == w4 for n in ws_nodes("e2e")[0]):
+            time.sleep(0.1)
+        check("overlay releases its tile", len(ws_nodes("e2e")[0]) == 3 and windows()[w4]["kind"] == "ignore")
+        run("workspace e2e-other")
+        a.do(f"overlay {ks[3]} off")
+        managed(w4, timeout=4)
+        check("overlay returns to original workspace", any(n["id"] == w4 for n in ws_nodes("e2e")[0]))
 
         # Timings
         check("timing: workspace switch away < 150ms", t_away < 0.15, f"{t_away*1000:.0f}ms")
